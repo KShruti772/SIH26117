@@ -64,6 +64,9 @@ VALID_ACTIONS = {
     "DOCUMENT_ACCESS_REVOKED",
     "DOCUMENT_SHARED",
     "DOCUMENT_DUPLICATE_DETECTED",
+    "DOCUMENT_VERSION_CREATED",
+    "DOCUMENT_VERSION_COMPARED",
+    "DOCUMENT_INCREMENTAL_INDEXED",
     "DOCUMENT_ANALYZED",
     "DOCUMENT_UPLOAD_STARTED",
     "DOCUMENT_UPLOAD_COMPLETED",
@@ -88,6 +91,7 @@ VALID_ACTIONS = {
     "DOCUMENT_GENERATION_STARTED",
     "DOCUMENT_GENERATION_COMPLETED",
     "DOCUMENT_GENERATION_FAILED",
+    "ARTIFACT_REUSED",
     "DOCUMENT_DOWNLOADED",
     "DOCUMENT_DOWNLOAD_STARTED",
     "DOCUMENT_DOWNLOAD_COMPLETED",
@@ -159,7 +163,35 @@ VALID_ACTIONS = {
     "APPROVAL_FAILED",
     "WAITING_FOR_HUMAN",
     "APPROVAL_RESUMED",
-    "APPROVAL_RESUME_DENIED"
+    "APPROVAL_RESUME_DENIED",
+
+    # Access Request Actions
+    "ACCESS_REQUESTED",
+    "ACCESS_GRANTED",
+    "ACCESS_REJECTED",
+
+    # Evidence Validation, Adaptive Recovery & Epistemic Actions
+    "EVIDENCE_REQUIREMENT",
+    "EVIDENCE_VALIDATION",
+    "EVIDENCE_VALIDATION_STARTED",
+    "EVIDENCE_VALIDATED",
+    "EVIDENCE_GAP_DETECTED",
+    "EVIDENCE_GAP_CONFIRMED",
+    "EPISTEMIC_VIOLATION_BLOCKED",
+    "EXTRACTION_ATTEMPT",
+    "EXTRACTION_RECOVERY",
+    "EXTRACTION_FAILURE",
+    "ANALYSIS_STARTED",
+    "ANALYSIS_VERIFIED",
+    "ANALYSIS_FAILED",
+    "ANALYSIS_VERIFICATION",
+    "ANALYSIS_REPLAN",
+    "CALCULATION_PERFORMED",
+    "ANALYSIS_CONFLICT_DETECTED",
+    "ARTIFACT_VERIFICATION_STARTED",
+    "ARTIFACT_VERIFICATION_FAILED",
+    "ARTIFACT_VERIFIED",
+    "ARTIFACT_VERIFICATION"
 }
 
 # Allowed status taxonomy
@@ -247,6 +279,18 @@ ALLOWED_METADATA_KEYS = {
     "stdout",
     "stderr",
     "task_type",
+    "evidence_state",
+    "evidence_count",
+    "missing_parameters",
+    "is_sufficient",
+    "strategy",
+    "attempt",
+    "recovery_strategy",
+    "evidence_gap",
+    "verification_status",
+    "replan_reason",
+    "replan_count",
+    "unsupported_claims",
     "selected_model",
     "switched",
     "fallback_used",
@@ -315,7 +359,59 @@ ALLOWED_METADATA_KEYS = {
     "recovery_strategy",
     "recovery_result",
     "necessity",
-    "failed_step"
+    "failed_step",
+    "version",
+    "logical_document_id",
+    "parent_document_id",
+    "is_latest",
+    "version_notes",
+    "is_duplicate",
+    "base_document_id",
+    "target_document_id",
+    "base_version",
+    "target_version",
+    "pages_unchanged",
+    "pages_changed",
+    "pages_added",
+    "pages_removed",
+    "chunks_reused",
+    "chunks_computed",
+    "is_identical",
+    "comparison_summary",
+    "source_version_id",
+    "source_version",
+    "source_logical_document_id",
+    "source_content_hash",
+    "request_fingerprint",
+    "reused_artifact_id",
+    "reused_from_owner_id",
+    "reuse_status",
+    "reused",
+    "request_type",
+    "resource_id",
+    "resource_type",
+    "permission_requested",
+    "access_request_id",
+    "target_user_id",
+    "target_username",
+    "target_department_id",
+    "reviewer_id",
+    "reviewer_username",
+    "rejection_reason",
+    "parameter_count",
+    "conflict_count",
+    "calculation_count",
+    "consequence_level",
+    "requires_hitl",
+    "gate_reason",
+    "artifact_path",
+    "artifact_verified",
+    "verification_errors",
+    "source_copied_flag",
+    "evidence_item_count",
+    "missing_count",
+    "parameters_exceeded",
+    "claim_count"
 }
 
 # Forbidden substring patterns in keys/values (defense in depth)
@@ -443,7 +539,15 @@ class AuditLogger:
             import hmac
             import hashlib
             db_path = get_db_path()
-            conn = sqlite3.connect(db_path, check_same_thread=False)
+            # Normalize parameters to sqlite-supported primitives
+            norm_user_id = int(user_id) if isinstance(user_id, (int, float)) and not isinstance(user_id, bool) else (None if user_id is None else str(user_id))
+            norm_username = str(username) if username is not None else None
+            norm_role = str(role) if role is not None else None
+            norm_resource = str(resource) if resource is not None else None
+            norm_req_id = str(req_id) if req_id is not None else None
+            norm_duration_ms = int(duration_ms) if isinstance(duration_ms, (int, float)) and not isinstance(duration_ms, bool) else None
+
+            conn = sqlite3.connect(db_path, timeout=15.0, check_same_thread=False)
             try:
                 cursor = conn.cursor()
                 cursor.execute("SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1")
@@ -451,7 +555,7 @@ class AuditLogger:
                 prev_hash = last_row[0] if (last_row and last_row[0]) else "GENESIS_ROOT_HASH"
                 
                 timestamp_str = datetime.now(timezone.utc).isoformat()
-                data_to_hash = f"{prev_hash}|{timestamp_str}|{user_id}|{username}|{role}|{action}|{component}|{resource}|{status}|{req_id}|{duration_ms}|{serialized_meta}"
+                data_to_hash = f"{prev_hash}|{timestamp_str}|{norm_user_id}|{norm_username}|{norm_role}|{action}|{component}|{norm_resource}|{status}|{norm_req_id}|{norm_duration_ms}|{serialized_meta}"
                 entry_hash = hmac.new(
                     settings.SECRET_KEY.encode("utf-8"),
                     data_to_hash.encode("utf-8"),
@@ -465,8 +569,8 @@ class AuditLogger:
                         previous_hash, entry_hash
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
-                    timestamp_str, user_id, username, role, action, component,
-                    resource, status, req_id, duration_ms, serialized_meta,
+                    timestamp_str, norm_user_id, norm_username, norm_role, action, component,
+                    norm_resource, status, norm_req_id, norm_duration_ms, serialized_meta,
                     prev_hash, entry_hash
                 ))
                 conn.commit()

@@ -164,7 +164,11 @@ class ApprovalService:
     """
 
     def __init__(self, db_path: Optional[str] = None):
-        self.db_path = db_path or get_db_path()
+        self._custom_db_path = db_path
+
+    @property
+    def db_path(self) -> str:
+        return self._custom_db_path or get_db_path()
 
     def _get_connection(self, db: Optional[sqlite3.Connection] = None) -> Tuple[sqlite3.Connection, bool]:
         """Returns active sqlite3 connection and a boolean indicating if it should be closed by caller."""
@@ -182,6 +186,9 @@ class ApprovalService:
         plan_id: Optional[str] = None,
         conversation_id: Optional[str] = None,
         step_id: Optional[str] = None,
+        resource_type: Optional[str] = None,
+        resource_id: Optional[str] = None,
+        permission_requested: str = "READ",
         department_id: Optional[int] = None,
         department_name: Optional[str] = None,
         expires_at: Optional[str] = None,
@@ -229,15 +236,17 @@ class ApprovalService:
             cursor.execute("""
                 INSERT INTO approval_requests (
                     id, plan_id, conversation_id, step_id,
+                    resource_type, resource_id, permission_requested,
                     requester_id, requester_username,
                     reviewer_id, reviewer_username, reviewer_role,
                     department_id, department_name,
                     status, action_type,
                     proposed_payload_json, modified_payload_json,
                     rejection_reason, created_at, reviewed_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?)
             """, (
                 approval_id, plan_id, conversation_id, step_id,
+                resource_type, resource_id, permission_requested.upper().strip(),
                 req_id, req_username,
                 resolved_dept_id, resolved_dept_name,
                 initial_status, action_type_val,
@@ -246,6 +255,25 @@ class ApprovalService:
             conn.commit()
 
             # Record tamper-evident cryptographic audit log
+            audit_metadata = {
+                "approval_id": approval_id,
+                "requester_id": req_id,
+                "requester_username": req_username,
+                "action_type": action_type_val,
+                "department_id": resolved_dept_id,
+                "department_name": resolved_dept_name,
+                "plan_id": plan_id,
+                "step_id": step_id,
+                "conversation_id": conversation_id,
+                "approval_status": initial_status
+            }
+            if resource_type:
+                audit_metadata["resource_type"] = resource_type
+            if resource_id:
+                audit_metadata["resource_id"] = resource_id
+            if permission_requested:
+                audit_metadata["permission_requested"] = permission_requested.upper().strip()
+
             AuditLogger.log_event(
                 action="APPROVAL_REQUESTED",
                 component="services.approval_service",
@@ -254,23 +282,135 @@ class ApprovalService:
                 username=req_username,
                 role=req_role,
                 resource=f"approval:{approval_id}",
-                metadata={
-                    "approval_id": approval_id,
-                    "requester_id": req_id,
-                    "requester_username": req_username,
-                    "action_type": action_type_val,
-                    "department_id": resolved_dept_id,
-                    "department_name": resolved_dept_name,
-                    "plan_id": plan_id,
-                    "step_id": step_id,
-                    "conversation_id": conversation_id,
-                    "approval_status": initial_status
-                }
+                metadata=audit_metadata
             )
+
+            if action_type_val == ApprovalActionType.ACCESS_REQUEST.value or action_type_val == "ACCESS_REQUEST":
+                AuditLogger.log_event(
+                    action="ACCESS_REQUESTED",
+                    component="services.approval_service",
+                    status="success",
+                    user_id=req_id,
+                    username=req_username,
+                    role=req_role,
+                    resource=f"resource:{resource_id}",
+                    metadata={
+                        "approval_id": approval_id,
+                        "resource_id": str(resource_id) if resource_id else "",
+                        "resource_type": resource_type or "SOURCE_DOCUMENT",
+                        "permission_requested": permission_requested.upper().strip(),
+                        "target_user_id": req_id,
+                        "target_username": req_username,
+                        "target_department_id": resolved_dept_id
+                    }
+                )
 
             cursor.execute("SELECT * FROM approval_requests WHERE id = ?", (approval_id,))
             row = cursor.fetchone()
             return dict(row)
+        finally:
+            if should_close:
+                conn.close()
+
+    def create_access_request(
+        self,
+        requester: Any,
+        resource_type: str,
+        resource_id: str,
+        permission_requested: str = "READ",
+        reason: str = "",
+        department_id: Optional[int] = None,
+        department_name: Optional[str] = None,
+        expires_at: Optional[str] = None,
+        db: Optional[sqlite3.Connection] = None
+    ) -> Dict[str, Any]:
+        """
+        Creates or retrieves an active access request for a resource (source document or generated artifact).
+        Deduplicates active requests for the same requester and resource to prevent duplicate spam.
+        """
+        user_attrs = _extract_user_attrs(requester)
+        req_id = user_attrs["id"]
+
+        # Check active existing access request
+        existing = self.get_active_access_request(
+            requester_id=req_id,
+            resource_id=str(resource_id),
+            permission_requested=permission_requested,
+            db=db
+        )
+        if existing:
+            return existing
+
+        # If department_id not provided, try to resolve from the target resource
+        resolved_dept_id = department_id
+        resolved_dept_name = department_name
+        if resolved_dept_id is None:
+            conn, should_close = self._get_connection(db)
+            try:
+                cursor = conn.cursor()
+                res_type_upper = (resource_type or "").upper()
+                if res_type_upper in ["GENERATED_DOCUMENT", "ARTIFACT", "REPORT"]:
+                    cursor.execute("SELECT owner_department_id FROM generated_documents WHERE id = ?", (str(resource_id),))
+                    row = cursor.fetchone()
+                    if row and row[0]:
+                        resolved_dept_id = row[0]
+                else:
+                    cursor.execute("SELECT owner_department_id FROM documents WHERE id = ?", (str(resource_id),))
+                    row = cursor.fetchone()
+                    if row and row[0]:
+                        resolved_dept_id = row[0]
+            finally:
+                if should_close:
+                    conn.close()
+
+        payload = {
+            "resource_type": resource_type,
+            "resource_id": str(resource_id),
+            "permission_requested": permission_requested.upper().strip(),
+            "reason": _sanitize_text_field(reason, max_chars=500) if reason else "Access requested to resource"
+        }
+
+        return self.create_request(
+            requester=requester,
+            action_type=ApprovalActionType.ACCESS_REQUEST,
+            proposed_payload=payload,
+            resource_type=resource_type,
+            resource_id=str(resource_id),
+            permission_requested=permission_requested.upper().strip(),
+            department_id=resolved_dept_id,
+            department_name=resolved_dept_name,
+            expires_at=expires_at,
+            db=db
+        )
+
+    def get_active_access_request(
+        self,
+        requester_id: int,
+        resource_id: str,
+        permission_requested: str = "READ",
+        db: Optional[sqlite3.Connection] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Retrieves active WAITING_FOR_HUMAN access request for requester and resource."""
+        if requester_id is None or not resource_id:
+            return None
+        conn, should_close = self._get_connection(db)
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT * FROM approval_requests
+                WHERE requester_id = ? AND resource_id = ? AND permission_requested = ?
+                  AND action_type = 'ACCESS_REQUEST' AND status = ?
+                ORDER BY created_at DESC LIMIT 1
+            """, (
+                requester_id,
+                str(resource_id),
+                permission_requested.upper().strip(),
+                ApprovalStatus.WAITING_FOR_HUMAN.value
+            ))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            return self._check_and_apply_expiration(dict(row), conn)
         finally:
             if should_close:
                 conn.close()
@@ -433,13 +573,14 @@ class ApprovalService:
         self,
         request_row: Dict[str, Any],
         reviewer: Any,
-        operation: str = "review"
+        operation: str = "review",
+        db: Optional[sqlite3.Connection] = None
     ) -> Dict[str, Any]:
         """
         Enforces:
         1. Authenticated reviewer identity
-        2. Authorized role check (admin, reviewer, supervisor, lead)
-        3. Department isolation boundary (non-admin reviewer must match request department)
+        2. Authorized role check (admin, reviewer, supervisor, lead) OR document/artifact owner
+        3. Department isolation boundary (non-admin reviewer must match request or resource department)
         4. Segregation of duties (requester cannot approve/modify/reject their own request)
         """
         user_attrs = _extract_user_attrs(reviewer)
@@ -453,13 +594,7 @@ class ApprovalService:
         if rev_id is None and (not rev_username or rev_username == "anonymous"):
             raise ApprovalAuthorizationError("Unauthenticated reviewer: a valid authenticated user identity is required.")
 
-        # 2. Role Check
-        if not is_admin and rev_role not in AUTHORIZED_REVIEWER_ROLES:
-            raise ApprovalAuthorizationError(
-                f"Unauthorized reviewer role '{rev_role}'. Permitted roles: {sorted(list(AUTHORIZED_REVIEWER_ROLES))}"
-            )
-
-        # 3. Segregation of Duties
+        # 2. Segregation of Duties
         req_id = request_row.get("requester_id")
         req_username = request_row.get("requester_username")
 
@@ -472,9 +607,36 @@ class ApprovalService:
                 "Segregation of duties violation: requester cannot approve or review their own request."
             )
 
+        # 3. Role & Ownership Check
+        is_owner = False
+        resource_id = request_row.get("resource_id")
+        resource_type = (request_row.get("resource_type") or "").upper()
+        if (request_row.get("action_type") == "ACCESS_REQUEST" or request_row.get("action_type") == ApprovalActionType.ACCESS_REQUEST.value) and resource_id and rev_id is not None:
+            try:
+                conn, should_close = self._get_connection(db)
+                try:
+                    cursor = conn.cursor()
+                    if resource_type in ["GENERATED_DOCUMENT", "ARTIFACT", "REPORT"]:
+                        cursor.execute("SELECT owner_id FROM generated_documents WHERE id = ?", (str(resource_id),))
+                    else:
+                        cursor.execute("SELECT owner_id FROM documents WHERE id = ?", (str(resource_id),))
+                    row = cursor.fetchone()
+                    if row and row[0] is not None and (str(row[0]) == str(rev_id) or int(row[0]) == int(rev_id)):
+                        is_owner = True
+                finally:
+                    if should_close:
+                        conn.close()
+            except Exception:
+                pass
+
+        if not is_admin and not is_owner and rev_role not in AUTHORIZED_REVIEWER_ROLES:
+            raise ApprovalAuthorizationError(
+                f"Unauthorized reviewer role '{rev_role}'. Permitted roles: {sorted(list(AUTHORIZED_REVIEWER_ROLES))}"
+            )
+
         # 4. Department Isolation
         req_dept_id = request_row.get("department_id")
-        if not is_admin:
+        if not is_admin and not is_owner:
             if req_dept_id is not None and rev_dept_id is not None:
                 if int(req_dept_id) != int(rev_dept_id):
                     raise ApprovalAuthorizationError(
@@ -505,7 +667,7 @@ class ApprovalService:
                 raise ApprovalNotFoundError(f"Approval request '{approval_id}' not found.")
 
             # Validate authorization rules
-            rev_attrs = self._validate_reviewer_authorization(req, reviewer, operation="approve")
+            rev_attrs = self._validate_reviewer_authorization(req, reviewer, operation="approve", db=conn)
             rev_id = rev_attrs["id"]
             rev_username = rev_attrs["username"]
             rev_role = rev_attrs["role"]
@@ -548,7 +710,50 @@ class ApprovalService:
                     f"Concurrent modification conflict: approval '{approval_id}' status changed to '{latest_status}'."
                 )
 
+            # If action_type is ACCESS_REQUEST, grant permission in document_permissions
+            if req.get("action_type") == "ACCESS_REQUEST" or req.get("action_type") == ApprovalActionType.ACCESS_REQUEST.value:
+                target_resource_id = req.get("resource_id")
+                target_user_id = req.get("requester_id")
+                permission = (req.get("permission_requested") or "READ").upper().strip()
+                if target_resource_id and target_user_id:
+                    cursor.execute("""
+                        INSERT INTO document_permissions (
+                            document_id, user_id, department_id, permission, granted_by, created_at
+                        ) VALUES (?, ?, NULL, ?, ?, ?)
+                    """, (
+                        str(target_resource_id),
+                        int(target_user_id),
+                        permission,
+                        rev_id,
+                        now_utc
+                    ))
+
             conn.commit()
+
+            if req.get("action_type") == "ACCESS_REQUEST" or req.get("action_type") == ApprovalActionType.ACCESS_REQUEST.value:
+                target_resource_id = req.get("resource_id")
+                target_user_id = req.get("requester_id")
+                permission = (req.get("permission_requested") or "READ").upper().strip()
+                if target_resource_id and target_user_id:
+                    AuditLogger.log_event(
+                        action="ACCESS_GRANTED",
+                        component="services.approval_service",
+                        status="success",
+                        user_id=rev_id,
+                        username=rev_username,
+                        role=rev_role,
+                        resource=f"resource:{target_resource_id}",
+                        metadata={
+                            "approval_id": approval_id,
+                            "resource_id": str(target_resource_id),
+                            "resource_type": req.get("resource_type") or "SOURCE_DOCUMENT",
+                            "permission_requested": permission,
+                            "target_user_id": int(target_user_id),
+                            "target_username": req.get("requester_username") or "",
+                            "reviewer_id": rev_id,
+                            "reviewer_username": rev_username
+                        }
+                    )
 
             # Record cryptographic audit entry
             AuditLogger.log_event(
@@ -599,7 +804,7 @@ class ApprovalService:
                 raise ApprovalNotFoundError(f"Approval request '{approval_id}' not found.")
 
             # Validate authorization rules
-            rev_attrs = self._validate_reviewer_authorization(req, reviewer, operation="modify")
+            rev_attrs = self._validate_reviewer_authorization(req, reviewer, operation="modify", db=conn)
             rev_id = rev_attrs["id"]
             rev_username = rev_attrs["username"]
             rev_role = rev_attrs["role"]
@@ -703,7 +908,7 @@ class ApprovalService:
                 raise ApprovalNotFoundError(f"Approval request '{approval_id}' not found.")
 
             # Validate authorization rules
-            rev_attrs = self._validate_reviewer_authorization(req, reviewer, operation="reject")
+            rev_attrs = self._validate_reviewer_authorization(req, reviewer, operation="reject", db=conn)
             rev_id = rev_attrs["id"]
             rev_username = rev_attrs["username"]
             rev_role = rev_attrs["role"]
@@ -748,6 +953,32 @@ class ApprovalService:
                 )
 
             conn.commit()
+
+            # If action_type is ACCESS_REQUEST, log ACCESS_REJECTED
+            if req.get("action_type") == "ACCESS_REQUEST" or req.get("action_type") == ApprovalActionType.ACCESS_REQUEST.value:
+                target_resource_id = req.get("resource_id")
+                target_user_id = req.get("requester_id")
+                permission = (req.get("permission_requested") or "READ").upper().strip()
+                AuditLogger.log_event(
+                    action="ACCESS_REJECTED",
+                    component="services.approval_service",
+                    status="success",
+                    user_id=rev_id,
+                    username=rev_username,
+                    role=rev_role,
+                    resource=f"resource:{target_resource_id}",
+                    metadata={
+                        "approval_id": approval_id,
+                        "resource_id": str(target_resource_id) if target_resource_id else "",
+                        "resource_type": req.get("resource_type") or "SOURCE_DOCUMENT",
+                        "permission_requested": permission,
+                        "target_user_id": int(target_user_id) if target_user_id else None,
+                        "target_username": req.get("requester_username") or "",
+                        "reviewer_id": rev_id,
+                        "reviewer_username": rev_username,
+                        "rejection_reason": sanitized_reason
+                    }
+                )
 
             # Record cryptographic audit entry
             AuditLogger.log_event(

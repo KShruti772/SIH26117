@@ -339,7 +339,35 @@ def can_access_generated_document(
             except (ValueError, TypeError):
                 pass
 
-        # 7. Inherited Source Document Access (e.g. user has READ access to all cited source materials)
+        # 7. Explicit ACL Check (document_permissions)
+        doc_id = doc.get("id")
+        if doc_id and user_id is not None:
+            try:
+                cursor.execute(
+                    "SELECT permission FROM document_permissions WHERE document_id = ? AND user_id = ?",
+                    (str(doc_id), user_id)
+                )
+                for row in cursor.fetchall():
+                    p = (row["permission"] if isinstance(row, sqlite3.Row) else row[0]).upper().strip()
+                    if p in ["ALL", "FULL_CONTROL", "MANAGE", "READ", "DOWNLOAD"]:
+                        return True
+            except Exception:
+                pass
+
+        if doc_id and user_dept_id is not None:
+            try:
+                cursor.execute(
+                    "SELECT permission FROM document_permissions WHERE document_id = ? AND department_id = ?",
+                    (str(doc_id), user_dept_id)
+                )
+                for row in cursor.fetchall():
+                    p = (row["permission"] if isinstance(row, sqlite3.Row) else row[0]).upper().strip()
+                    if p in ["ALL", "FULL_CONTROL", "MANAGE", "READ", "DOWNLOAD"]:
+                        return True
+            except Exception:
+                pass
+
+        # 8. Inherited Source Document Access (e.g. user has READ access to all cited source materials)
         src_ids = doc.get("source_document_ids", "")
         src_list = []
         if isinstance(src_ids, list):

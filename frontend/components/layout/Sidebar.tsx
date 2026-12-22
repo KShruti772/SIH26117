@@ -19,6 +19,7 @@ import {
   TeamOutlined
 } from "@ant-design/icons";
 import { useAuth } from "../providers/AuthProvider";
+import type { ApiReadiness } from "../../lib/api/health";
 
 export type TabId =
   | "dashboard"
@@ -38,10 +39,12 @@ interface SidebarProps {
   activeTab: TabId;
   setActiveTab: (tab: TabId) => void;
   isMobileDrawer?: boolean;
+  apiStatus: ApiReadiness;
+  onNavigate: (tab: TabId, keyboard: boolean) => void;
 }
 
-export default function Sidebar({ activeTab, setActiveTab, isMobileDrawer = false }: SidebarProps) {
-  const { user, logout } = useAuth();
+export default function Sidebar({ activeTab, isMobileDrawer = false, apiStatus, onNavigate }: SidebarProps) {
+  const { user, logout, signingOut } = useAuth();
   const isAdmin = user?.role === "admin";
 
   const items: MenuProps["items"] = [
@@ -95,7 +98,7 @@ export default function Sidebar({ activeTab, setActiveTab, isMobileDrawer = fals
 
   return (
     <div
-      id="aegis-navigation-menu"
+      id={isMobileDrawer ? "aegis-mobile-navigation" : "aegis-desktop-navigation"}
       role="navigation"
       aria-label="Main Navigation"
       className={`aegis-sider-content ${isMobileDrawer ? "aegis-sider-mobile" : ""}`}
@@ -111,8 +114,8 @@ export default function Sidebar({ activeTab, setActiveTab, isMobileDrawer = fals
           <div className="aegis-brand-subtitle">Sovereign AI Workbench</div>
         </div>
       </div>
-      <div className="aegis-node-status">
-        <Badge status="success" /> LOCAL NODE OPERATIONAL
+      <div className="aegis-node-status" title={apiStatus.detail}>
+        <Badge status={apiStatus.state === "healthy" ? "success" : apiStatus.state === "checking" ? "processing" : "error"} /> {apiStatus.label}
       </div>
       <Menu
         className="aegis-nav-menu"
@@ -120,7 +123,7 @@ export default function Sidebar({ activeTab, setActiveTab, isMobileDrawer = fals
         mode="inline"
         selectedKeys={[activeTab]}
         items={items}
-        onClick={({ key }) => setActiveTab(key as TabId)}
+        onClick={({ key, domEvent }) => onNavigate(key as TabId, domEvent.type.startsWith("key") || ("detail" in domEvent && domEvent.detail === 0))}
       />
       <div className="aegis-sider-footer">
         <Divider />
@@ -132,12 +135,15 @@ export default function Sidebar({ activeTab, setActiveTab, isMobileDrawer = fals
             <Typography.Text strong ellipsis>
               {user?.username || "Operator"}
             </Typography.Text>
-            <Tag color={isAdmin ? "gold" : "blue"}>{isAdmin ? "ADMIN" : "OPERATOR"}</Tag>
+            <Tag color={isAdmin ? "gold" : "blue"}>{user?.role || "Role not reported"}</Tag>
+            {signingOut && <Typography.Text role="status">Signing out…</Typography.Text>}
           </div>
           <Button
             type="text"
             icon={<LogoutOutlined />}
-            aria-label="Sign out"
+            aria-label={signingOut ? "Signing out" : "Sign out"}
+            loading={signingOut}
+            disabled={signingOut}
             title="Sign out"
             onClick={logout}
           />

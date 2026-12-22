@@ -1,48 +1,17 @@
-import pandas as pd
+def average_vibration(readings):
+    if not readings:
+        raise ValueError("No sensor readings provided")
 
-# Load the authorized maintenance.pdf into a DataFrame
-df = pd.read_pdf('authorized_maintenance.pdf')
+    average = sum(readings) / len(readings)
+    status = "ALERT" if average > 0.26 else "NORMAL"
 
-# Define the limits dictionary
-limits = {
-    'AOR': 100,
-    'POR': 200
-}
+    return average, status
 
-# Initialize a list to store findings
-findings = []
 
-# Iterate through the DataFrame to check for violations or exceedances
-for index, row in df.iterrows():
-    for equipment, limit in limits.items():
-        measured_val = row[equipment]
-        if isinstance(measured_val, (int, float)):
-            if measured_val > limit:
-                deviation = measured_val - limit
-                findings.append({
-                    'equipment': equipment,
-                    'measured_value': measured_val,
-                    'limit': limit,
-                    'deviation': deviation,
-                    'document_page': row['Page'],
-                    'source_type': '[SOURCE_DOCUMENT_FACT]'
-                })
-        else:
-            findings.append({
-                'equipment': equipment,
-                'measured_value': '[UNAVAILABLE_MEASUREMENT: ' + equipment + ']',
-                'limit': limit,
-                'deviation': None,
-                'document_page': row['Page'],
-                'source_type': '[SOURCE_DOCUMENT_FACT]'
-            })
+readings = [0.21, 0.28, 0.31, 0.25]
 
-# Print the findings
-for finding in findings:
-    print(f"Equipment: {finding['equipment']}")
-    print(f"Measured Value: {finding['measured_value']}")
-    print(f"Documented Limit: {finding['limit']}")
-    print(f"Deviation: {finding['deviation']}")
-    print(f"Document Page: {finding['document_page']}")
-    print(f"Source Type: {finding['source_type']}")
-    print()
+average, status = average_vibration(readings)
+
+print("Vibration readings:", readings)
+print(f"Average vibration: {average:.3f} in/sec RMS")
+print("Final status:", status)

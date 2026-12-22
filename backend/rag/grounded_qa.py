@@ -9,7 +9,20 @@ from typing import List, Dict, Any, Optional
 
 from backend.security.audit import AuditLogger
 from backend.agents.conversations import ConversationManager
-from backend.services.document_generator import DocumentGeneratorService
+from backend.services.document_generator import DocumentGeneratorService, compute_request_fingerprint
+from backend.rag.evidence_validator import (
+    EvidenceValidator,
+    EvidenceState,
+    ExtractionStrategy,
+    ParameterStatus,
+    AdaptiveRecoveryManager
+)
+from backend.rag.analysis_verifier import AnalysisVerifier, AnalysisVerificationError, AnalysisVerificationResult
+from backend.rag.answer_grounding import (
+    filter_relevant_chunks, check_answer_support, INSUFFICIENT_EVIDENCE,
+    is_general_question, general_answer_has_unsupported_evidence_claim,
+)
+from backend.agents.controller.source_grounding import sanitize_draft_document_text, validate_epistemic_rigor
 
 logger = logging.getLogger("aegis.rag.grounded_qa")
 
@@ -33,6 +46,7 @@ class GroundedQAService:
         self.registry_manager = registry_manager
         self.doc_generator = doc_generator or DocumentGeneratorService()
         self.model_router = model_router
+        self.evidence_validator = EvidenceValidator()
 
     def _extract_user_attributes(self, current_user: Any) -> Dict[str, Any]:
         """Safely normalizes user identifier and role attributes from arbitrary user models or sqlite3.Row."""
@@ -145,8 +159,13 @@ class GroundedQAService:
                 **kwargs
             )
 
+        if isinstance(resp_text, dict):
+            resp_text_clean = resp_text.get("text", "")
+        else:
+            resp_text_clean = str(resp_text) if resp_text is not None else ""
+
         return {
-            "text": resp_text,
+            "text": resp_text_clean,
             "routing_info": routing_info or {
                 "task_type": str(effective_task.value if hasattr(effective_task, "value") else effective_task),
                 "selected_model": model_id or getattr(self.loader_manager, "current_model_id", "local_model"),
@@ -268,6 +287,40 @@ class GroundedQAService:
 
         from backend.security.access_control import can_access_document, get_accessible_document_ids
 
+        # An unscoped concept question needs no organizational document context.
+        if not document_id and is_general_question(clean_query):
+            from backend.models.router import TaskType
+            try:
+                response = await self._call_local_llm(
+                    clean_query, system_prompt="Answer this general-knowledge question clearly. No document or image evidence is supplied.",
+                    task_type=TaskType.GENERAL_TEXT, current_user=current_user,
+                )
+            except Exception as error:
+                AuditLogger.log_event(action="RAG_QUERY_FAILED", component="rag.grounded_qa", status="failure",
+                                      user_id=user_id, username=username, role=user_info["role"], request_id=req_id,
+                                      metadata={"error_category": "llm_inference_failure"})
+                raise RuntimeError("Local AI inference failed.") from error
+            answer = response.get("text", "").strip()
+            if not answer or general_answer_has_unsupported_evidence_claim(answer):
+                answer = "I could not produce a reliable general explanation. No document or image evidence was used for this question. Please rephrase your question."
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            AuditLogger.log_event(action="MODEL_INFERENCE", component="rag.grounded_qa", status="success",
+                                  user_id=user_id, username=username, role=user_info["role"], request_id=req_id,
+                                  duration_ms=duration_ms, metadata={"task_type": "general_knowledge", "result": "success"})
+            AuditLogger.log_event(action="RAG_QUERY_COMPLETED", component="rag.grounded_qa", status="success",
+                                  user_id=user_id, username=username, role=user_info["role"], request_id=req_id,
+                                  duration_ms=duration_ms, metadata={"chunk_count": 0, "grounded": False})
+            if session_id:
+                ConversationManager.add_message(session_id=session_id, role="user", content=clean_query,
+                                                user_id=user_id, username=username, feature=feature, request_id=req_id)
+                ConversationManager.add_message(session_id=session_id, role="assistant", content=answer,
+                                                user_id=user_id, username=username, feature=feature, request_id=req_id,
+                                                rag_used=False, sources=[], verification="UNVERIFIED", duration_ms=duration_ms)
+            return {"answer": answer, "sources": [], "grounded": False, "knowledge_basis": "general_knowledge",
+                    "verification": "UNVERIFIED", "query": clean_query, "session_id": session_id,
+                    "results": [], "duration_ms": duration_ms, "task_type": "GENERAL_TEXT",
+                    "routing_info": response.get("routing_info", {})}
+
         # 2. Document Scoping & Ownership Verification
         accessible_doc_ids = get_accessible_document_ids(current_user, permission="USE_IN_RAG")
         target_doc_id = document_id
@@ -326,9 +379,9 @@ class GroundedQAService:
                 target_doc_info = available_docs[0]
 
         # 3. Check for Multimodal Image or Visual PDF Request
-        doc_cat = (target_doc_info.get("category") if target_doc_info else "").lower()
-        doc_mime = (target_doc_info.get("mime_type") if target_doc_info else "").lower()
-        doc_ext = os.path.splitext(target_doc_info.get("filename", ""))[1].lower() if target_doc_info else ""
+        doc_cat = (target_doc_info.get("category") or "").lower() if target_doc_info else ""
+        doc_mime = (target_doc_info.get("mime_type") or "").lower() if target_doc_info else ""
+        doc_ext = os.path.splitext(target_doc_info.get("filename") or "")[1].lower() if target_doc_info else ""
         
         is_image_doc = doc_cat == "image" or doc_mime.startswith("image/") or doc_ext in [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".gif"]
         
@@ -434,7 +487,7 @@ class GroundedQAService:
                     role=user_info["role"],
                     request_id=req_id,
                     duration_ms=duration_ms,
-                    metadata={"task_type": "VISION_ANALYSIS", "grounded": True, "source_count": 1}
+                    metadata={"task_type": "VISION_ANALYSIS", "grounded": False, "source_count": 1}
                 )
 
                 if session_id:
@@ -457,7 +510,7 @@ class GroundedQAService:
                         username=username,
                         rag_used=True,
                         sources=sources_list,
-                        verification="VERIFIED",
+                        verification="UNVERIFIED",
                         duration_ms=duration_ms,
                         request_id=req_id,
                         feature=feature,
@@ -470,7 +523,9 @@ class GroundedQAService:
                 return {
                     "answer": answer,
                     "sources": sources_list,
-                    "grounded": True,
+                    "grounded": False,
+                    "knowledge_basis": "visual_inference",
+                    "verification": "UNVERIFIED",
                     "query": clean_query,
                     "session_id": session_id,
                     "results": [],
@@ -524,6 +579,8 @@ class GroundedQAService:
             )
 
         # 5. Honest Failure Check — Zero Hallucination Guard
+        if not is_whole_doc:
+            chunks = filter_relevant_chunks(clean_query, chunks)
         if not chunks:
             duration_ms = int((time.perf_counter() - start_time) * 1000)
             AuditLogger.log_event(
@@ -576,7 +633,39 @@ class GroundedQAService:
                 "duration_ms": duration_ms
             }
 
-        # 6. Extract and Group Citations
+        # 6. Evidence Validation & Bounded Adaptive Recovery Layer
+        evidence_report, recovery_chunks = AdaptiveRecoveryManager.run_bounded_recovery_loop(
+            initial_chunks=chunks,
+            query=clean_query,
+            target_doc_info=target_doc_info,
+            max_attempts=2,
+            ocr_service=getattr(self.rag_service, "ocr_service", None),
+            current_user=current_user
+        )
+        chunks = recovery_chunks
+        if not is_whole_doc:
+            chunks = filter_relevant_chunks(clean_query, chunks)
+        if not chunks:
+            return {"answer": INSUFFICIENT_EVIDENCE, "sources": [], "grounded": False,
+                    "query": clean_query, "session_id": session_id, "results": [],
+                    "duration_ms": int((time.perf_counter() - start_time) * 1000)}
+        evidence_report = EvidenceValidator.validate_chunks_for_query(chunks, clean_query, target_doc_info, current_user)
+
+        # Handle conflicting evidence
+        if evidence_report.state == EvidenceState.EVIDENCE_CONFLICTING:
+            duration_ms = int((time.perf_counter() - start_time) * 1000)
+            return {
+                "answer": evidence_report.truthful_message,
+                "sources": evidence_report.sanitized_citations,
+                "grounded": False,
+                "evidence_state": evidence_report.state.value,
+                "query": clean_query,
+                "session_id": session_id,
+                "results": [],
+                "duration_ms": duration_ms
+            }
+
+        # 7. Extract and Group Citations
         doc_pages_map: Dict[str, Dict[str, Any]] = {}
         primary_doc_name = "Document"
         for c in chunks:
@@ -608,7 +697,7 @@ class GroundedQAService:
                 "relevance": v["relevance"]
             })
 
-        # 7. LLM Generation (Direct Bounded Context or Hierarchical Map-Reduce)
+        # 8. LLM Generation (Direct Bounded Context or Hierarchical Map-Reduce)
         routing_info = {}
         try:
             total_text_length = sum(len(c.get("text", "")) for c in chunks)
@@ -633,6 +722,10 @@ class GroundedQAService:
                 if len(evidence_context) > 45000:
                     evidence_context = evidence_context[:45000] + "\n[Context truncated for model capacity]"
 
+                missing_warning = ""
+                if evidence_report.missing_evidence:
+                    missing_warning = f"\n\nUNAVAILABLE PARAMETERS IN SOURCE EVIDENCE:\n" + "\n".join(f"- {g}" for g in evidence_report.missing_evidence) + "\nYou must state these parameters are UNAVAILABLE. Never calculate 0% deviation or assume compliance for missing measurements."
+
                 system_prompt = (
                     "You are AEGIS, a sovereign on-premise industrial AI document intelligence assistant.\n"
                     "Answer using the retrieved organizational context when available.\n"
@@ -644,6 +737,7 @@ class GroundedQAService:
                     "   'I could not find sufficient evidence in the indexed organizational documents to answer this question.'\n"
                     "4. Format citations precisely as: [Source: <filename> | Page <page_number>].\n"
                     "5. Synthesize a professional, coherent answer. Never dump raw disconnected excerpts."
+                    f"{missing_warning}"
                 )
 
                 user_prompt = (
@@ -658,10 +752,75 @@ class GroundedQAService:
                     task_type=TaskType.DOCUMENT_QA,
                     current_user=current_user
                 )
-                raw_answer = llm_res["text"]
-                routing_info = llm_res.get("routing_info", {})
+                if isinstance(llm_res, dict):
+                    raw_answer = llm_res.get("text", "")
+                    routing_info = llm_res.get("routing_info", {})
+                else:
+                    raw_answer = str(llm_res)
+                    routing_info = {}
 
-            answer = raw_answer.strip() if raw_answer else "I could not find sufficient evidence in the indexed organizational documents to answer this question."
+            clean_raw = raw_answer.strip() if raw_answer else "I could not find sufficient evidence in the indexed organizational documents to answer this question."
+
+            # Analysis Verification Gate with Bounded Re-Analysis (Phase 3)
+            verification = AnalysisVerifier.verify_analysis(
+                analysis_text=clean_raw,
+                evidence_report=evidence_report,
+                target_doc_info=target_doc_info,
+                current_user=current_user,
+                allow_auto_correction=False
+            )
+
+            # If rejected, attempt bounded re-analysis
+            if not verification.is_valid and "insufficient evidence" not in clean_raw.lower():
+                logger.warning(f"Analysis verification rejected initial output [{verification.verification_status}]: {verification.rejection_reason}. Initiating bounded re-analysis.")
+                max_retries = 2
+                for retry in range(1, max_retries + 1):
+                    corrective_prompt = (
+                        f"PREVIOUS DRAFT REJECTED BY EPISTEMIC VERIFICATION GATE:\n{clean_raw}\n\n"
+                        f"VERIFICATION VIOLATIONS:\n{verification.rejection_reason}\n\n"
+                        f"DETERMINISTIC GROUND TRUTH:\n"
+                        f"{json.dumps(verification.deterministic_calculations, indent=2)}\n\n"
+                        f"MANDATORY RULES FOR RE-ANALYSIS:\n"
+                        f"1. Accurately report deterministic calculations.\n"
+                        f"2. If a measured value exceeds the limit, state 'EXCEEDS LIMIT' and do NOT claim 'within limits' or 'compliant'.\n"
+                        f"3. If measurements are unavailable, state that the comparison is impossible and deviation is unavailable. Do NOT state '0% deviation'.\n"
+                        f"4. Do NOT include unauthorized operational approval claims.\n"
+                        f"5. Citations must match authorized source pages.\n\n"
+                        f"USER QUESTION:\n{clean_query}\n\n"
+                        f"CORRECTED GROUNDED ANSWER:"
+                    )
+                    llm_retry = await self._call_local_llm(
+                        corrective_prompt,
+                        system_prompt=system_prompt,
+                        task_type=TaskType.DOCUMENT_QA,
+                        current_user=current_user
+                    )
+                    retry_text = llm_retry["text"].strip() if llm_retry and llm_retry.get("text") else ""
+                    if retry_text:
+                        clean_raw = retry_text
+                    verification = AnalysisVerifier.verify_analysis(
+                        analysis_text=clean_raw,
+                        evidence_report=evidence_report,
+                        target_doc_info=target_doc_info,
+                        current_user=current_user,
+                        allow_auto_correction=False
+                    )
+                    if verification.is_valid:
+                        logger.info(f"Analysis verification passed on retry {retry}/{max_retries}")
+                        break
+
+            if not verification.is_valid:
+                logger.warning(f"Analysis verification rejected all attempts: {verification.rejection_reason}")
+                if verification.corrected_text:
+                    clean_raw = verification.corrected_text
+                else:
+                    clean_raw = f"AEGIS Epistemic Verification Rejection: {verification.rejection_reason}"
+
+            answer = sanitize_draft_document_text(clean_raw)
+            support_issues = check_answer_support(answer, chunks, verification.deterministic_calculations if verification.is_valid else None)
+            if support_issues or not verification.is_valid:
+                answer = INSUFFICIENT_EVIDENCE
+                sources_list = []
 
             refusal_patterns = [
                 "i could not find sufficient evidence",
@@ -670,7 +829,7 @@ class GroundedQAService:
                 "cannot be established from the indexed documents"
             ]
             is_refusal = any(p in answer.lower() for p in refusal_patterns)
-            grounded_status = not is_refusal
+            grounded_status = not is_refusal and verification.is_valid and not support_issues
 
             # Audit Local Model Inference
             inference_duration_ms = int((time.perf_counter() - start_time) * 1000)
@@ -766,6 +925,8 @@ class GroundedQAService:
             "answer": answer,
             "sources": sources_list if grounded_status else [],
             "grounded": grounded_status,
+            "knowledge_basis": "retrieved_evidence",
+            "verification": "SOURCE_SUPPORT_CHECKED" if grounded_status else "UNGROUNDED",
             "query": clean_query,
             "session_id": session_id,
             "results": chunks,
@@ -847,10 +1008,37 @@ class GroundedQAService:
                 target_doc_info = available_docs[0]
 
         # Check if target document is an image
-        doc_cat = (target_doc_info.get("category") if target_doc_info else "").lower()
-        doc_mime = (target_doc_info.get("mime_type") if target_doc_info else "").lower()
-        doc_ext = os.path.splitext(target_doc_info.get("filename", ""))[1].lower() if target_doc_info else ""
+        doc_cat = (target_doc_info.get("category") or "").lower() if target_doc_info else ""
+        doc_mime = (target_doc_info.get("mime_type") or "").lower() if target_doc_info else ""
+        doc_ext = os.path.splitext(target_doc_info.get("filename") or "")[1].lower() if target_doc_info else ""
         is_image_doc = doc_cat == "image" or doc_mime.startswith("image/") or doc_ext in [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".gif"]
+
+        task_type_name = "VISION_ANALYSIS" if is_image_doc else "DOCUMENT_ANALYSIS"
+        clean_format = (format_type or "pdf").lower().strip()
+        target_src_hash = target_doc_info.get("content_hash") if target_doc_info else target_doc_id
+        instructions = topic if topic and topic.strip() else title
+        req_fingerprint = compute_request_fingerprint(
+            task_type=task_type_name,
+            topic_or_instructions=instructions,
+            format_type=clean_format,
+            source_doc_id=target_doc_id,
+            source_content_hash=target_src_hash
+        )
+
+        # Artifact Reuse Check: locate existing valid, verified, and authorized deliverable or trigger access request
+        reusable = self.doc_generator.find_or_request_reusable_artifact(
+            request_fingerprint=req_fingerprint,
+            format_type=clean_format,
+            source_doc_info=target_doc_info,
+            current_user=current_user,
+            require_latest=True
+        )
+        if reusable:
+            if reusable.get("status") == "ACCESS_REQUESTED" or reusable.get("access_required"):
+                logger.info(f"Access request '{reusable.get('access_request_id')}' generated for unauthorized deliverable access.")
+                return reusable
+            logger.info(f"Reusing existing valid generated artifact '{reusable.get('id')}' for fingerprint '{req_fingerprint}'")
+            return reusable
 
         # 2. Fetch relevant evidence chunks
         chunks = []
@@ -997,7 +1185,104 @@ class GroundedQAService:
                 "Recommendations": "Ensure verified engineering procedures are followed in accordance with organizational documentation."
             }
 
+        # 5.5 Evidence-to-Action Gate Evaluation
+        from backend.rag.evidence_gate import EvidenceToActionGate, GateDecisionState
+        from backend.agents.controller.source_grounding import verify_generated_artifact
+
+        evidence_report = self.evidence_validator.validate_chunks_for_query(chunks, query=f"{title} {topic}")
+        full_report_text = f"{title}\n\n" + "\n\n".join(f"{k}:\n{v}" for k, v in sections.items())
+        verification = AnalysisVerifier.verify_analysis(
+            analysis_text=full_report_text,
+            evidence_report=evidence_report,
+            target_doc_info=target_doc_info,
+            current_user=current_user,
+            allow_auto_correction=False
+        )
+
+        if not verification.is_valid:
+            logger.warning(f"Report verification gate rejected initial analysis [{verification.verification_status}]: {verification.rejection_reason}. Initiating bounded re-analysis.")
+            max_retries = 2
+            for retry in range(1, max_retries + 1):
+                retry_prompt = (
+                    f"PREVIOUS REPORT DRAFT WAS REJECTED BY THE EPISTEMIC VERIFICATION GATE:\n"
+                    f"Violations: {verification.rejection_reason}\n\n"
+                    f"DETERMINISTIC GROUND TRUTH:\n"
+                    f"{json.dumps(verification.deterministic_calculations, indent=2)}\n\n"
+                    f"REPORT TITLE: {title}\n"
+                    f"INSTRUCTIONS: {topic}\n\n"
+                    f"Format the corrected intelligence report into a valid JSON object with EXACTLY these 5 sections:\n"
+                    f'{{"Executive Summary": "...", "Key Findings": "...", "Detailed Analysis": "...", "Risks and Operational Issues": "...", "Recommendations": "..."}}\n\n'
+                    f"RULES:\n"
+                    f"1. Accurately report deterministic calculations.\n"
+                    f"2. If limits are exceeded, state 'EXCEEDS LIMIT' and do NOT claim 'within limits'.\n"
+                    f"3. If measurements are unavailable, state comparison impossible; do NOT claim 0% deviation.\n"
+                    f"4. Do NOT include unauthorized operational approval claims.\n"
+                    f"Return ONLY valid JSON."
+                )
+                res_retry = await self._call_local_llm(
+                    retry_prompt,
+                    system_prompt=system_prompt,
+                    task_type=TaskType.DOCUMENT_SUMMARY,
+                    current_user=current_user
+                )
+                raw_retry = res_retry["text"] if isinstance(res_retry, dict) else str(res_retry)
+                try:
+                    clean_retry_json = raw_retry.strip()
+                    if "```json" in clean_retry_json:
+                        clean_retry_json = clean_retry_json.split("```json")[1].split("```")[0].strip()
+                    elif "```" in clean_retry_json:
+                        clean_retry_json = clean_retry_json.split("```")[1].split("```")[0].strip()
+                    candidate_sections = json.loads(clean_retry_json)
+                    candidate_full_text = f"{title}\n\n" + "\n\n".join(f"{k}:\n{v}" for k, v in candidate_sections.items())
+                    candidate_verification = AnalysisVerifier.verify_analysis(
+                        analysis_text=candidate_full_text,
+                        evidence_report=evidence_report,
+                        target_doc_info=target_doc_info,
+                        current_user=current_user,
+                        allow_auto_correction=False
+                    )
+                    if candidate_verification.is_valid:
+                        sections = candidate_sections
+                        verification = candidate_verification
+                        logger.info(f"Report verification passed on retry {retry}/{max_retries}")
+                        break
+                    else:
+                        verification = candidate_verification
+                except Exception as ex:
+                    logger.warning(f"Error parsing re-analyzed report JSON on retry {retry}: {ex}")
+
+        # Central Evidence-to-Action Gate Evaluation
         task_type_name = "VISION_ANALYSIS" if is_image_doc else "DOCUMENT_ANALYSIS"
+        gate_decision = EvidenceToActionGate.evaluate(
+            evidence_report=evidence_report,
+            analysis_result=verification,
+            task_type=task_type_name,
+            query_or_intent=f"{title} {topic}",
+            target_doc_info=target_doc_info,
+            current_user=current_user
+        )
+
+        if not gate_decision.is_allowed and gate_decision.state != GateDecisionState.ALLOWED:
+            AuditLogger.log_event(
+                action="DOCUMENT_GENERATION_FAILED",
+                component="rag.grounded_qa",
+                status="failure",
+                user_id=user_id,
+                username=username,
+                resource=primary_doc_name,
+                metadata={
+                    "title": title,
+                    "format": format_type,
+                    "gate_state": gate_decision.state.value,
+                    "verification_status": verification.verification_status,
+                    "reason": gate_decision.reason
+                }
+            )
+            raise AnalysisVerificationError(
+                f"Report generation blocked by verification gate (Evidence-to-Action gate [{gate_decision.state.value}]): {gate_decision.reason}",
+                verification_result=verification
+            )
+
         model_name = "qwen3-vl:4b" if is_image_doc else getattr(self.loader_manager, "current_model_id", "local_model")
 
         # Determine department & visibility inheritance
@@ -1014,7 +1299,7 @@ class GroundedQAService:
         doc_dept_id = target_doc_info.get("owner_department_id", user_dept_id) if target_doc_info else user_dept_id
         doc_dept_name = target_doc_info.get("owner_department_name", user_dept_name) if target_doc_info else user_dept_name
 
-        # 6. Physical File Compilation & SQLite Storage
+        # 6. Physical File Compilation with Atomic 2-Stage Verification & SQLite Storage
         report_record = self.doc_generator.create_report(
             title=title,
             sections=sections,
@@ -1027,11 +1312,19 @@ class GroundedQAService:
             visibility=doc_visibility,
             source_document_ids=[s["document_id"] for s in sources_list if s["document_id"] != "doc"],
             conversation_id=session_id,
+            source_logical_document_id=target_doc_info.get("logical_document_id") if target_doc_info else None,
+            source_version=int(target_doc_info.get("version", 1)) if target_doc_info else 1,
+            source_content_hash=target_src_hash,
+            request_fingerprint=req_fingerprint,
+            approval_status="NONE",
             metadata={
                 "task_type": task_type_name,
                 "model": model_name,
                 "source_filename": primary_doc_name
-            }
+            },
+            current_user=current_user
         )
 
+        report_record["artifact_verified"] = True
         return report_record
+

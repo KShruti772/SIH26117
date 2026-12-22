@@ -120,6 +120,7 @@ class TestHitlPayloadBounding(unittest.IsolatedAsyncioTestCase):
         )
 
     async def asyncTearDown(self):
+        os.environ.pop("AEGIS_DB_PATH", None)
         self.patcher_db.stop()
         self.patcher_settings.stop()
         if os.path.exists(self.test_dir):
@@ -484,8 +485,8 @@ class TestHitlPayloadBounding(unittest.IsolatedAsyncioTestCase):
     # -------------------------------------------------------------------------
     async def test_11_max_replan_budget_exhaustion_halts_with_failed(self):
         """Verify exhausting 3 replans halts truthfully with FAILED status and truthful error."""
-        plan = AgentPlan(request="Failing task", category="CATEGORY_B")
-        state = AgentState(request="Failing task", user_id=1, username="bob", conversation_id="conv_fail", task_type="CATEGORY_B")
+        plan = AgentPlan(request="Failing task", category="GENERAL")
+        state = AgentState(request="Failing task", user_id=1, username="bob", conversation_id="conv_fail", task_type="GENERAL")
 
         step = AgentStep(step_id="step_fail", description="Failing step", capability="coding")
         step.status = "FAILED"

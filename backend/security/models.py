@@ -106,4 +106,32 @@ class ApprovalActionType(str, Enum):
     DOCUMENT_APPROVAL = "DOCUMENT_APPROVAL"
     SANDBOX_EXECUTION_APPROVAL = "SANDBOX_EXECUTION_APPROVAL"
     CRITICAL_ACTION_APPROVAL = "CRITICAL_ACTION_APPROVAL"
+    ACCESS_REQUEST = "ACCESS_REQUEST"
+
+
+# Access Request Schemas
+class AccessRequestCreate(BaseModel):
+    """Pydantic schema for creating an access request on a document or artifact."""
+    resource_type: str = Field(default="SOURCE_DOCUMENT")  # SOURCE_DOCUMENT, GENERATED_DOCUMENT, ARTIFACT
+    resource_id: str = Field(..., min_length=1)
+    permission: str = Field(default="READ")
+    reason: Optional[str] = Field(default="", max_length=500)
+
+
+class AccessRequestResponse(BaseModel):
+    """Pydantic schema for safe access request response payload."""
+    id: str
+    resource_type: str
+    resource_id: str
+    permission_requested: str
+    status: str
+    requester_id: int
+    requester_username: str
+    department_id: Optional[int] = None
+    department_name: Optional[str] = None
+    created_at: str
+    reviewed_at: Optional[str] = None
+    reviewer_username: Optional[str] = None
+    rejection_reason: Optional[str] = None
+
 

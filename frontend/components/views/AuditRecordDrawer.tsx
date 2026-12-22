@@ -53,7 +53,7 @@ const ACTION_DESCRIPTIONS: Record<string, string> = {
   DOCUMENT_DOWNLOADED: "Generated report streamed to authorized client via REST API.",
   DOCUMENT_DOWNLOAD_STARTED: "Document download request authorized and streaming started.",
   DOCUMENT_DOWNLOAD_COMPLETED: "Document binary stream transmitted successfully.",
-  SANDBOX_EXECUTION: "Isolated subprocess code sandbox execution completed.",
+  SANDBOX_EXECUTION: "Sandbox execution event recorded.",
   SANDBOX_EXECUTION_STARTED: "Isolated code sandbox execution initiated in restricted subprocess.",
   SANDBOX_EXECUTION_COMPLETED: "Sandbox execution completed successfully with exit code 0.",
   SANDBOX_EXECUTION_FAILED: "Sandbox execution terminated with error or non-zero exit code.",
@@ -61,7 +61,7 @@ const ACTION_DESCRIPTIONS: Record<string, string> = {
   MODEL_LOAD: "Open-weight model loaded into local compute runtime.",
   MODEL_UNLOAD: "Model released and VRAM deallocated.",
   MODEL_SWITCH: "Dynamic local model switch executed.",
-  MODEL_INFERENCE: "Open-weight multimodal model inference executed locally on-premise.",
+  MODEL_INFERENCE: "Model inference event recorded.",
   MODEL_ROUTED: "Task routed to optimal open-weight model based on required capabilities.",
   VERIFICATION: "Grounding and anti-hallucination verification evaluated.",
   USER_PROVISIONED: "User account provisioned into authoritative auth registry.",
@@ -70,22 +70,29 @@ const ACTION_DESCRIPTIONS: Record<string, string> = {
   AUTHORIZATION_FAILURE: "Access request denied due to insufficient permissions or ownership mismatch.",
   DOCUMENT_ACCESS_DENIED: "Confidential document access denied by sovereign ACL policy.",
   APPROVAL_REQUESTED: "Consequential workflow reached Human-in-the-Loop gate; approval request created.",
-  APPROVAL_APPROVED: "Reviewer authorized consequential workflow; execution resumed to compile deliverable.",
-  APPROVAL_MODIFIED: "Reviewer applied replanning constraints; workflow replanned and compiled.",
+  APPROVAL_APPROVED: "Approval decision recorded.",
+  APPROVAL_MODIFIED: "Reviewer modifications recorded.",
   APPROVAL_REJECTED: "Reviewer denied consequential workflow; execution halted without deliverable.",
   APPROVAL_RESUMED: "Execution resumed authoritatively from saved approval state.",
   APPROVAL_DENIED: "Unauthorized approval action blocked by RBAC or department boundary policy.",
 };
 
 export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDrawerProps) {
+  const [copyError, setCopyError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   if (!log) return null;
 
-  const copyToClipboard = (text: string, fieldName: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedField(fieldName);
-    setTimeout(() => setCopiedField(null), 2000);
+  const copyToClipboard = async (text: string, fieldName: string) => {
+    setCopyError(null);
+    setCopiedField(null);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedField(fieldName);
+      setTimeout(() => setCopiedField(null), 2000);
+    } catch {
+      setCopyError("Unable to copy to the clipboard. Select and copy the displayed value manually.");
+    }
   };
 
   let parsedMetadata: Record<string, unknown> = {};
@@ -117,7 +124,7 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
       size={typeof window !== "undefined" && window.innerWidth < 768 ? "100%" : 800}
       closable={true}
       title={
-        <div className="flex items-center justify-between gap-3 pr-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 gap-3 pr-2">
           <div className="flex items-center gap-2.5">
             <span className="flex items-center justify-center h-7 w-7 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-400">
               <ShieldCheck className="h-4 w-4" />
@@ -154,7 +161,7 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
         },
       }}
       footer={
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs text-slate-450 font-mono">
             Immutable SQLite Ledger Record • Confidential Forensic View
           </span>
@@ -168,12 +175,14 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
         </div>
       }
     >
-      <div className="space-y-6">
+      {copyError && <p role="alert">{copyError}</p>}
+      {copiedField && <p role="status" aria-live="polite">Copied to clipboard.</p>}
+      <div className="space-y-8" style={{ overflowWrap: "anywhere" }}>
         {/* Banner Section */}
-        <div className="p-4 rounded-xl bg-gradient-to-r from-slate-900 to-[#0d1627] border border-white/10 shadow-lg space-y-2">
+        <div className="p-4 rounded-xl bg-[var(--panel-bg)] border border-[var(--card-border)]  space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-450">
+              <span className="text-xs font-semibold text-slate-450">
                 Action Type
               </span>
               <span className="px-2.5 py-1 rounded bg-blue-500/15 border border-blue-500/30 text-blue-400 font-mono text-sm font-bold">
@@ -194,13 +203,13 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
 
         {/* Section 1: Event Specification Grid */}
         <div className="space-y-3">
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-white/5 pb-1.5">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-[var(--card-border)] pb-1.5">
             <Layers className="h-3.5 w-3.5 text-blue-400" />
             <span>Event Specification</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            <div className="p-3.5 rounded-lg bg-[#0c1220] border border-white/5 space-y-1">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+            <div className="p-3.5 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] space-y-1">
+              <div className="text-xs font-semibold text-slate-450">
                 Event ID
               </div>
               <div className="text-sm font-bold text-slate-100 font-mono">
@@ -208,8 +217,8 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
               </div>
             </div>
 
-            <div className="p-3.5 rounded-lg bg-[#0c1220] border border-white/5 space-y-1">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+            <div className="p-3.5 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] space-y-1">
+              <div className="text-xs font-semibold text-slate-450">
                 Execution Status
               </div>
               <div className="flex items-center gap-1.5 text-sm font-bold font-mono">
@@ -227,8 +236,8 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
               </div>
             </div>
 
-            <div className="p-3.5 rounded-lg bg-[#0c1220] border border-white/5 space-y-1">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+            <div className="p-3.5 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] space-y-1">
+              <div className="text-xs font-semibold text-slate-450">
                 Recorded Timestamp
               </div>
               <div className="text-xs font-mono text-slate-200">
@@ -236,8 +245,8 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
               </div>
             </div>
 
-            <div className="p-3.5 rounded-lg bg-[#0c1220] border border-white/5 space-y-1">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+            <div className="p-3.5 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] space-y-1">
+              <div className="text-xs font-semibold text-slate-450">
                 Execution Duration
               </div>
               <div className="text-sm font-mono text-slate-200">
@@ -249,13 +258,13 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
 
         {/* Section 2: Actor Identity Grid */}
         <div className="space-y-3">
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-white/5 pb-1.5">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-[var(--card-border)] pb-1.5">
             <User className="h-3.5 w-3.5 text-indigo-400" />
             <span>Actor & Security Identity</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-            <div className="p-3.5 rounded-lg bg-[#0c1220] border border-white/5 space-y-1">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+            <div className="p-3.5 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] space-y-1">
+              <div className="text-xs font-semibold text-slate-450">
                 Username / Operator
               </div>
               <div className="text-sm font-bold text-slate-100">
@@ -263,8 +272,8 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
               </div>
             </div>
 
-            <div className="p-3.5 rounded-lg bg-[#0c1220] border border-white/5 space-y-1">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+            <div className="p-3.5 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] space-y-1">
+              <div className="text-xs font-semibold text-slate-450">
                 User ID
               </div>
               <div className="text-sm font-mono text-slate-200">
@@ -272,8 +281,8 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
               </div>
             </div>
 
-            <div className="p-3.5 rounded-lg bg-[#0c1220] border border-white/5 space-y-1">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+            <div className="p-3.5 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] space-y-1">
+              <div className="text-xs font-semibold text-slate-450">
                 Assigned Role
               </div>
               <div className="text-sm font-mono text-slate-200 uppercase font-semibold">
@@ -285,13 +294,13 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
 
         {/* Section 3: Execution Context */}
         <div className="space-y-3">
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-white/5 pb-1.5">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-[var(--card-border)] pb-1.5">
             <Cpu className="h-3.5 w-3.5 text-emerald-400" />
             <span>Execution & Correlation Context</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            <div className="p-3.5 rounded-lg bg-[#0c1220] border border-white/5 space-y-1">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+            <div className="p-3.5 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] space-y-1">
+              <div className="text-xs font-semibold text-slate-450">
                 Component Module
               </div>
               <div className="text-sm font-mono text-slate-200">
@@ -299,8 +308,8 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
               </div>
             </div>
 
-            <div className="p-3.5 rounded-lg bg-[#0c1220] border border-white/5 space-y-1">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+            <div className="p-3.5 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] space-y-1">
+              <div className="text-xs font-semibold text-slate-450">
                 Target Resource
               </div>
               <div className="text-sm font-mono text-slate-200 truncate" title={log.resource || "None"}>
@@ -308,9 +317,9 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
               </div>
             </div>
 
-            <div className="md:col-span-2 p-3.5 rounded-lg bg-[#0c1220] border border-white/5 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+            <div className="md:col-span-2 p-3.5 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-slate-450">
                   Request / Correlation ID
                 </span>
                 {log.request_id && (
@@ -319,13 +328,13 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
                     size="small"
                     onClick={() => copyToClipboard(log.request_id || "", "request_id")}
                     icon={copiedField === "request_id" ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3 text-slate-400" />}
-                    className="text-[10px] text-slate-400 hover:text-slate-200 h-6 px-1.5"
+                    className="text-xs text-slate-400 hover:text-slate-200 h-6 px-1.5"
                   >
                     {copiedField === "request_id" ? "Copied" : "Copy"}
                   </Button>
                 )}
               </div>
-              <div className="text-xs font-mono text-slate-300 select-all break-all bg-black/40 p-2 rounded border border-white/5">
+              <div className="text-xs font-mono text-slate-300 select-all break-all bg-black/40 p-2 rounded border border-[var(--card-border)]">
                 {log.request_id || "Not recorded"}
               </div>
             </div>
@@ -334,20 +343,20 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
 
         {/* Section 4: Structured Forensic Details */}
         <div className="space-y-3">
-          <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-white/5 pb-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-[var(--card-border)] pb-1.5">
             <div className="flex items-center gap-2">
               <FileCheck className="h-3.5 w-3.5 text-cyan-400" />
               <span>Forensic Audit Details</span>
             </div>
             {hasMetadata && (
-              <Tag color="blue" className="text-[10px] uppercase font-mono">
+              <Tag color="blue" className="text-xs uppercase font-mono">
                 {Object.keys(parsedMetadata).length} attributes
               </Tag>
             )}
           </div>
 
           {!hasMetadata ? (
-            <div className="p-4 rounded-lg bg-[#0c1220] border border-white/5 text-sm text-slate-400 italic">
+            <div className="p-4 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] text-sm text-slate-400 italic">
               No additional details recorded.
             </div>
           ) : (
@@ -359,42 +368,42 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
                     <FileText className="h-3.5 w-3.5" />
                     <span>Document Generation Intelligence</span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                     {parsedMetadata["document_id"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Document ID:</span>
+                        <span className="text-slate-400 block text-xs">Document ID:</span>
                         <span className="font-mono text-slate-200 font-semibold">{String(parsedMetadata["document_id"])}</span>
                       </div>
                     )}
                     {parsedMetadata["artifact_id"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Artifact ID:</span>
+                        <span className="text-slate-400 block text-xs">Artifact ID:</span>
                         <span className="font-mono text-slate-200 font-semibold">{String(parsedMetadata["artifact_id"])}</span>
                       </div>
                     )}
                     {(parsedMetadata["output_format"] != null || parsedMetadata["format"] != null) && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Format:</span>
-                        <Tag color="cyan" className="font-mono font-bold uppercase text-[10px] mt-0.5">
+                        <span className="text-slate-400 block text-xs">Format:</span>
+                        <Tag color="cyan" className="font-mono font-bold uppercase text-xs mt-0.5">
                           {String(parsedMetadata["output_format"] || parsedMetadata["format"])}
                         </Tag>
                       </div>
                     )}
                     {parsedMetadata["file_size"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">File Size:</span>
+                        <span className="text-slate-400 block text-xs">File Size:</span>
                         <span className="font-mono text-slate-200">{Number(parsedMetadata["file_size"]).toLocaleString()} bytes</span>
                       </div>
                     )}
                     {parsedMetadata["source_count"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Sources Cited:</span>
+                        <span className="text-slate-400 block text-xs">Sources Cited:</span>
                         <span className="font-mono text-slate-200">{String(parsedMetadata["source_count"])} sources</span>
                       </div>
                     )}
                     {parsedMetadata["conversation_id"] != null && String(parsedMetadata["conversation_id"]) !== "" && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Conversation ID:</span>
+                        <span className="text-slate-400 block text-xs">Conversation ID:</span>
                         <span className="font-mono text-slate-200">{String(parsedMetadata["conversation_id"])}</span>
                       </div>
                     )}
@@ -408,24 +417,24 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
                     <FileCheck className="h-3.5 w-3.5" />
                     <span>Download Operation Details</span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                     {parsedMetadata["artifact_id"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Artifact ID:</span>
+                        <span className="text-slate-400 block text-xs">Artifact ID:</span>
                         <span className="font-mono text-slate-200 font-semibold">{String(parsedMetadata["artifact_id"])}</span>
                       </div>
                     )}
                     {(parsedMetadata["output_format"] != null || parsedMetadata["format"] != null) && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Format:</span>
-                        <Tag color="geekblue" className="font-mono uppercase text-[10px] mt-0.5">
+                        <span className="text-slate-400 block text-xs">Format:</span>
+                        <Tag color="geekblue" className="font-mono uppercase text-xs mt-0.5">
                           {String(parsedMetadata["output_format"] || parsedMetadata["format"])}
                         </Tag>
                       </div>
                     )}
                     {parsedMetadata["file_size"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Transmitted Size:</span>
+                        <span className="text-slate-400 block text-xs">Transmitted Size:</span>
                         <span className="font-mono text-slate-200">{Number(parsedMetadata["file_size"]).toLocaleString()} bytes</span>
                       </div>
                     )}
@@ -442,7 +451,7 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
                   <div className="space-y-1.5 text-xs">
                     {parsedMetadata["content_hash"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Content SHA-256 Hash:</span>
+                        <span className="text-slate-400 block text-xs">Content SHA-256 Hash:</span>
                         <div className="font-mono text-xs text-amber-300 select-all break-all bg-black/40 p-1.5 rounded border border-amber-500/10">
                           {String(parsedMetadata["content_hash"])}
                         </div>
@@ -451,13 +460,13 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
                     <div className="grid grid-cols-2 gap-2 pt-1">
                       {parsedMetadata["result"] != null && (
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Deduplication Result:</span>
-                          <Tag color="warning" className="font-mono text-[10px]">{String(parsedMetadata["result"])}</Tag>
+                          <span className="text-slate-400 block text-xs">Deduplication Result:</span>
+                          <Tag color="warning" className="font-mono text-xs">{String(parsedMetadata["result"])}</Tag>
                         </div>
                       )}
                       {(parsedMetadata["canonical_document_id"] != null || parsedMetadata["document_id"] != null) && (
                         <div>
-                          <span className="text-slate-400 block text-[10px]">Canonical Document:</span>
+                          <span className="text-slate-400 block text-xs">Canonical Document:</span>
                           <span className="font-mono text-slate-200">{String(parsedMetadata["canonical_document_id"] || parsedMetadata["document_id"])}</span>
                         </div>
                       )}
@@ -472,24 +481,24 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
                     <Bot className="h-3.5 w-3.5" />
                     <span>Model Inference Telemetry</span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                     {(parsedMetadata["model"] != null || parsedMetadata["model_id"] != null) && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Model:</span>
-                        <Tag color="purple" className="font-mono font-bold text-[10px] mt-0.5">
+                        <span className="text-slate-400 block text-xs">Model:</span>
+                        <Tag color="purple" className="font-mono font-bold text-xs mt-0.5">
                           {String(parsedMetadata["model"] || parsedMetadata["model_id"])}
                         </Tag>
                       </div>
                     )}
                     {parsedMetadata["task_type"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Task Type:</span>
+                        <span className="text-slate-400 block text-xs">Task Type:</span>
                         <span className="font-mono text-slate-200">{String(parsedMetadata["task_type"])}</span>
                       </div>
                     )}
                     {parsedMetadata["duration_ms"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Latency:</span>
+                        <span className="text-slate-400 block text-xs">Latency:</span>
                         <span className="font-mono text-slate-200">{String(parsedMetadata["duration_ms"])} ms</span>
                       </div>
                     )}
@@ -503,31 +512,31 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
                     <FileCode className="h-3.5 w-3.5" />
                     <span>Sandbox Subprocess Telemetry</span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
                     {(parsedMetadata["run_id"] != null || parsedMetadata["execution_id"] != null) && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Run ID:</span>
+                        <span className="text-slate-400 block text-xs">Run ID:</span>
                         <span className="font-mono text-slate-200 font-semibold">{String(parsedMetadata["run_id"] || parsedMetadata["execution_id"])}</span>
                       </div>
                     )}
                     {parsedMetadata["exit_code"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Exit Code:</span>
-                        <Tag color={parsedMetadata["exit_code"] === 0 ? "success" : "error"} className="font-mono text-[10px]">
+                        <span className="text-slate-400 block text-xs">Exit Code:</span>
+                        <Tag color={parsedMetadata["exit_code"] === 0 ? "success" : "error"} className="font-mono text-xs">
                           {String(parsedMetadata["exit_code"])}
                         </Tag>
                       </div>
                     )}
                     {parsedMetadata["duration_ms"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Duration:</span>
+                        <span className="text-slate-400 block text-xs">Duration:</span>
                         <span className="font-mono text-slate-200">{String(parsedMetadata["duration_ms"])} ms</span>
                       </div>
                     )}
                     {parsedMetadata["result"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Result:</span>
-                        <Tag color={parsedMetadata["result"] === "success" ? "success" : "error"} className="font-mono uppercase text-[10px]">
+                        <span className="text-slate-400 block text-xs">Result:</span>
+                        <Tag color={parsedMetadata["result"] === "success" ? "success" : "error"} className="font-mono uppercase text-xs">
                           {String(parsedMetadata["result"])}
                         </Tag>
                       </div>
@@ -542,34 +551,34 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
                     <Lock className="h-3.5 w-3.5" />
                     <span>Security Authorization Failure</span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                     {parsedMetadata["resource_type"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Resource Type:</span>
+                        <span className="text-slate-400 block text-xs">Resource Type:</span>
                         <span className="font-mono text-slate-200 font-semibold">{String(parsedMetadata["resource_type"])}</span>
                       </div>
                     )}
                     {parsedMetadata["resource_id"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Resource ID:</span>
+                        <span className="text-slate-400 block text-xs">Resource ID:</span>
                         <span className="font-mono text-slate-200">{String(parsedMetadata["resource_id"])}</span>
                       </div>
                     )}
                     {parsedMetadata["action"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Attempted Action:</span>
-                        <Tag color="volcano" className="font-mono uppercase text-[10px]">{String(parsedMetadata["action"])}</Tag>
+                        <span className="text-slate-400 block text-xs">Attempted Action:</span>
+                        <Tag color="volcano" className="font-mono uppercase text-xs">{String(parsedMetadata["action"])}</Tag>
                       </div>
                     )}
                     {parsedMetadata["result"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Result:</span>
-                        <Tag color="error" className="font-mono uppercase text-[10px]">{String(parsedMetadata["result"])}</Tag>
+                        <span className="text-slate-400 block text-xs">Result:</span>
+                        <Tag color="error" className="font-mono uppercase text-xs">{String(parsedMetadata["result"])}</Tag>
                       </div>
                     )}
                     {parsedMetadata["reason"] != null && (
                       <div>
-                        <span className="text-slate-400 block text-[10px]">Denial Reason:</span>
+                        <span className="text-slate-400 block text-xs">Denial Reason:</span>
                         <span className="font-mono text-rose-300">{String(parsedMetadata["reason"])}</span>
                       </div>
                     )}
@@ -579,8 +588,8 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
 
               {/* Complete Structured Details Table / JSON */}
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs font-semibold text-slate-450">
                     Structured Attributes Payload
                   </span>
                   {log.metadata_json && (
@@ -589,13 +598,13 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
                       size="small"
                       onClick={() => copyToClipboard(log.metadata_json || "", "metadata")}
                       icon={copiedField === "metadata" ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3 text-slate-400" />}
-                      className="text-[10px] text-slate-400 hover:text-slate-200 h-6 px-1.5"
+                      className="text-xs text-slate-400 hover:text-slate-200 h-6 px-1.5"
                     >
                       {copiedField === "metadata" ? "Copied JSON" : "Copy JSON"}
                     </Button>
                   )}
                 </div>
-                <pre className="p-3.5 bg-[#05070c] border border-white/10 rounded-lg text-xs font-mono text-slate-300 overflow-x-auto whitespace-pre-wrap leading-relaxed max-h-[220px]">
+                <pre className="p-3.5 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-xs font-mono text-slate-300 overflow-x-auto whitespace-pre-wrap leading-relaxed max-h-[220px]">
                   {JSON.stringify(parsedMetadata, null, 2)}
                 </pre>
               </div>
@@ -606,7 +615,7 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
         {/* Section 5: Execution Output Details (stdout/stderr if present) */}
         {(["stdout", "stderr", "error"] as const).some((k) => parsedMetadata[k] != null) && (
           <div className="space-y-3">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-white/5 pb-1.5">
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-[var(--card-border)] pb-1.5">
               <Terminal className="h-3.5 w-3.5 text-amber-400" />
               <span>Process Execution Output</span>
             </div>
@@ -614,10 +623,10 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
               if (parsedMetadata[key] == null) return null;
               return (
                 <div key={key} className="space-y-1">
-                  <span className="text-[11px] font-semibold uppercase text-slate-450 font-mono">
+                  <span className="text-xs font-semibold uppercase text-slate-450 font-mono">
                     {key}
                   </span>
-                  <pre className="p-3 bg-[#05070c] border border-white/10 rounded-lg text-xs font-mono text-slate-300 overflow-x-auto whitespace-pre-wrap leading-relaxed max-h-[180px]">
+                  <pre className="p-3 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-xs font-mono text-slate-300 overflow-x-auto whitespace-pre-wrap leading-relaxed max-h-[180px]">
                     {String(parsedMetadata[key])}
                   </pre>
                 </div>
@@ -628,61 +637,63 @@ export default function AuditRecordDrawer({ log, open, onClose }: AuditRecordDra
 
         {/* Section 6: Cryptographic Integrity */}
         <div className="space-y-3">
-          <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-white/5 pb-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-bold uppercase tracking-wider text-slate-400 border-b border-[var(--card-border)] pb-1.5">
             <div className="flex items-center gap-2">
               <Hash className="h-3.5 w-3.5 text-purple-400" />
               <span>Cryptographic Chain Integrity</span>
             </div>
             {log.entry_hash && (
-              <span className="text-[11px] font-semibold text-emerald-400 flex items-center gap-1">
-                <CheckCircle2 className="h-3 w-3" /> HMAC-SHA256 Linked
+              <span className="text-xs font-semibold text-emerald-400 flex items-center gap-1">
+                <CheckCircle2 className="h-3 w-3" /> Entry hash reported
               </span>
             )}
           </div>
           {log.entry_hash ? (
             <div className="space-y-3">
-              <div className="p-3 rounded-lg bg-[#0c1220] border border-white/5 space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+              <div className="p-3 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs font-semibold text-slate-450">
                     Previous Record Hash
                   </span>
                   <Tooltip title="Copy Previous Hash">
                     <Button
                       type="text"
                       size="small"
+                      aria-label="Copy previous record hash"
                       onClick={() => copyToClipboard(log.previous_hash || "", "prev_hash")}
                       icon={copiedField === "prev_hash" ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3 text-slate-400" />}
-                      className="text-[10px] text-slate-400 hover:text-slate-200 h-6 px-1.5"
+                      className="text-xs text-slate-400 hover:text-slate-200 h-6 px-1.5"
                     />
                   </Tooltip>
                 </div>
-                <div className="text-xs font-mono text-slate-300 select-all break-all bg-black/40 p-2 rounded border border-white/5">
-                  {log.previous_hash || "GENESIS_ROOT_HASH"}
+                <div className="text-xs font-mono text-slate-300 select-all break-all bg-black/40 p-2 rounded border border-[var(--card-border)]">
+                  {log.previous_hash || "Previous hash not reported"}
                 </div>
               </div>
 
-              <div className="p-3 rounded-lg bg-[#0c1220] border border-white/5 space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-450">
+              <div className="p-3 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs font-semibold text-slate-450">
                     Entry Hash (HMAC-SHA256)
                   </span>
                   <Tooltip title="Copy Entry Hash">
                     <Button
                       type="text"
                       size="small"
+                      aria-label="Copy entry hash"
                       onClick={() => copyToClipboard(log.entry_hash || "", "entry_hash")}
                       icon={copiedField === "entry_hash" ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3 text-slate-400" />}
-                      className="text-[10px] text-slate-400 hover:text-slate-200 h-6 px-1.5"
+                      className="text-xs text-slate-400 hover:text-slate-200 h-6 px-1.5"
                     />
                   </Tooltip>
                 </div>
-                <div className="text-xs font-mono text-emerald-400 select-all break-all bg-black/40 p-2 rounded border border-white/5 font-bold">
+                <div className="text-xs font-mono text-emerald-400 select-all break-all bg-black/40 p-2 rounded border border-[var(--card-border)] font-bold">
                   {log.entry_hash}
                 </div>
               </div>
             </div>
           ) : (
-            <div className="p-3.5 rounded-lg bg-[#0c1220] border border-white/5 text-xs text-slate-500 italic">
+            <div className="p-3.5 rounded-lg bg-[var(--panel-bg)] border border-[var(--card-border)] text-xs text-slate-500 italic">
               Cryptographic hash linkage not available on this record.
             </div>
           )}

@@ -1,17 +1,17 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { Avatar, Badge, Breadcrumb, Button, Space, Tag, Typography } from "antd";
 import { LogoutOutlined, MenuOutlined, SafetyCertificateOutlined } from "@ant-design/icons";
 import { useAuth } from "../providers/AuthProvider";
-import { env } from "../../lib/config/env";
+import type { ApiReadiness } from "../../lib/api/health";
 import { TabId } from "./Sidebar";
 
-const LABELS: Record<TabId, [string, string]> = {
+export const TAB_LABELS: Record<TabId, [string, string]> = {
   dashboard: ["Workspace", "Dashboard"],
   chat: ["Workspace", "AI Assistant"],
   history: ["Workspace", "Workspace History"],
-  approvals: ["Governance", "Human Approvals"],
+  approvals: ["Workspace", "Human Approvals"],
   rag: ["Knowledge", "Knowledge Base"],
   documents: ["Knowledge", "Documents"],
   models: ["AI Runtime", "Models"],
@@ -28,56 +28,53 @@ interface HeaderProps {
   documentCount?: number;
   menuOpen?: boolean;
   onMenuToggle?: () => void;
+  navigationId: string;
+  apiStatus: ApiReadiness;
 }
 
-export default function Header({ activeTab, menuOpen = false, onMenuToggle }: HeaderProps) {
-  const { user, logout } = useAuth();
-  const [backendHealthy, setBackendHealthy] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    fetch(`${env.apiUrl}/health`)
-      .then((res) => res.json())
-      .then((data) => setBackendHealthy(data.status === "ok"))
-      .catch(() => setBackendHealthy(false));
-  }, []);
-
-  const [category, label] = LABELS[activeTab];
+export default function Header({ activeTab, menuOpen = false, onMenuToggle, navigationId, apiStatus }: HeaderProps) {
+  const { user, logout, signingOut } = useAuth();
+  const [category, label] = TAB_LABELS[activeTab];
 
   return (
     <header className="aegis-header">
-      <Space size={12}>
+      <Space size={12} className="aegis-header-location">
         <Button
           className="aegis-navigation-toggle"
           type="text"
           icon={<MenuOutlined />}
           aria-label={menuOpen ? "Close navigation menu" : "Open navigation menu"}
           aria-expanded={menuOpen}
-          aria-controls="aegis-navigation-menu"
+          aria-controls={menuOpen ? navigationId : undefined}
           title={menuOpen ? "Close navigation menu" : "Open navigation menu"}
           onClick={onMenuToggle}
         />
         <SafetyCertificateOutlined className="aegis-header-shield" />
         <Typography.Text strong className="aegis-header-brand">AEGIS</Typography.Text>
-        <Breadcrumb items={[{ title: category }, { title: label }]} />
+        <Breadcrumb aria-label="Workbench location" items={[{ title: category }, { title: label }]} />
       </Space>
-      <Space size={14}>
-        <Tag className="aegis-header-status">
-          <Badge status={backendHealthy ? "success" : backendHealthy === false ? "error" : "processing"} />{" "}
-          {backendHealthy === false ? "NODE UNAVAILABLE" : "LOCAL NODE"}
+      <Space size={14} className="aegis-header-account">
+        <Tag className="aegis-header-status" title={apiStatus.detail} role="status" aria-live="polite" aria-atomic="true">
+          <Badge status={apiStatus.state === "healthy" ? "success" : apiStatus.state === "checking" ? "processing" : "error"} />{" "}
+          {apiStatus.label}
         </Tag>
-        <Tag className="aegis-header-status aegis-header-local">AIR-GAPPED</Tag>
         <Space size={8} className="aegis-header-user">
-          <Avatar size={30} className="aegis-avatar">
-            {(user?.username || "AG").slice(0, 2).toUpperCase()}
-          </Avatar>
-          <Typography.Text strong>{user?.username}</Typography.Text>
+          <span role="img" aria-label={user?.username ? `Account: ${user.username}` : "Account"}>
+            <Avatar size={30} className="aegis-avatar">
+              {(user?.username || "AG").slice(0, 2).toUpperCase()}
+            </Avatar>
+          </span>
+          <Typography.Text strong className="aegis-header-username" title={user?.username}>{user?.username}</Typography.Text>
+          <Typography.Text className="aegis-header-role">{user?.role || "Role not reported"}</Typography.Text>
           <Button
             type="text"
             icon={<LogoutOutlined />}
-            aria-label="Sign out"
+            aria-label={signingOut ? "Signing out" : "Sign out"}
+            loading={signingOut}
+            disabled={signingOut}
             title="Sign out"
             onClick={logout}
-          />
+          >{signingOut ? "Signing out…" : null}</Button>
         </Space>
       </Space>
     </header>

@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Request, Depends, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, Request, Depends, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from typing import Optional, Any, List, Dict
@@ -9,7 +9,7 @@ from backend.security.database import init_db, get_db_path
 from backend.security.auth_router import router as auth_router, departments_router
 from backend.security.audit import request_id_var, AuditLogger, get_request_id
 from backend.security.dependencies import RoleChecker, get_current_user
-from backend.security.models import DocumentShareRequest
+from backend.security.models import DocumentShareRequest, AccessRequestCreate
 from backend.security.access_control import (
     can_access_document,
     get_accessible_document_ids,
@@ -953,7 +953,7 @@ async def _run_chat_impl(
                 elif last_ver == "FAIL" or last_ver.startswith("FAIL"):
                     step_ver = "FAIL"
 
-        verification = res.get("verification") or step_ver or ("GROUNDED" if is_rag else ("UNVERIFIED" if res.get("success") else "FAILED"))
+        verification = res.get("verification") or step_ver or ("UNVERIFIED" if res.get("success") else "FAILED")
         
         doc_ids = []
         if sources:
@@ -983,6 +983,13 @@ async def _run_chat_impl(
 
         execution_id = res.get("execution_id")
         execution_events = res.get("execution_events", [])
+        answer_observation = (plan_steps[-1].get("observation") or {}) if plan_steps else {}
+        grounding_status = {
+            "source_support_checked": "SOURCE_SUPPORT_CHECKED",
+            "insufficient_evidence": "INSUFFICIENT_EVIDENCE",
+            "unsupported_answer_rejected": "INSUFFICIENT_EVIDENCE",
+            "conflicting_evidence": "CONFLICTING_EVIDENCE",
+        }.get(answer_observation.get("status"), "UNVERIFIED")
 
         assistant_meta = {
             "task_type": task_type,
@@ -990,7 +997,9 @@ async def _run_chat_impl(
             "routing": "automatic",
             "switched": switched,
             "routing_reason": routing_reason,
-            "grounding_status": verification,
+            "grounding_status": grounding_status,
+            "knowledge_basis": answer_observation.get("knowledge_basis", "unverified"),
+            "verification_scope": "execution_checks",
             "rag_used": is_rag,
             "document_ids": doc_ids,
             "category": res.get("category"),
@@ -1298,7 +1307,12 @@ async def get_documents(current_user = Depends(get_current_user)):
             "category": d.get("category"),
             "document_type": d.get("document_type"),
             "mime_type": d.get("mime_type"),
-            "file_size": d.get("file_size")
+            "file_size": d.get("file_size"),
+            "logical_document_id": d.get("logical_document_id") or doc_id,
+            "version": d.get("version", 1) or 1,
+            "is_latest": d.get("is_latest", True),
+            "parent_document_id": d.get("parent_document_id"),
+            "version_notes": d.get("version_notes", "")
             ,"can_download": can_access_document(current_user, d, "DOWNLOAD")
             ,"can_share": can_access_document(current_user, d, "SHARE") or can_access_document(current_user, d, "MANAGE")
             ,"can_delete": can_access_document(current_user, d, "DELETE")
@@ -1316,6 +1330,9 @@ async def get_documents_stats(current_user = Depends(get_current_user)):
 async def upload_document(
     file: UploadFile = File(...),
     visibility: str = Form("PRIVATE"),
+    logical_document_id: Optional[str] = Form(None),
+    version_notes: Optional[str] = Form(""),
+    is_new_version: Optional[bool] = Form(False),
     current_user = Depends(get_current_user)
 ):
     """Saves and indexes an uploaded document enforcing department ownership, access policy, and deduplication security."""
@@ -1450,7 +1467,9 @@ async def upload_document(
                     "action": "reused_canonical",
                     "document_id": existing_doc["id"],
                     "canonical_document_id": existing_doc["id"],
-                    "filename": clean_name
+                    "filename": clean_name,
+                    "version": existing_doc.get("version", 1),
+                    "logical_document_id": existing_doc.get("logical_document_id") or existing_doc["id"]
                 }
             )
             return {
@@ -1469,8 +1488,32 @@ async def upload_document(
                 "owner_username": existing_doc.get("owner_username", username),
                 "owner_department_id": existing_doc.get("owner_department_id", user_dept_id),
                 "owner_department_name": existing_doc.get("owner_department_name", user_dept_name),
-                "visibility": existing_doc.get("visibility", clean_visibility)
+                "visibility": existing_doc.get("visibility", clean_visibility),
+                "logical_document_id": existing_doc.get("logical_document_id") or existing_doc["id"],
+                "version": existing_doc.get("version", 1) or 1,
+                "is_latest": bool(existing_doc.get("is_latest", 1)),
+                "parent_document_id": existing_doc.get("parent_document_id"),
+                "version_notes": existing_doc.get("version_notes", ""),
+                "is_duplicate": True,
+                "message": "Exact document version already exists."
             }
+
+    # Resolve logical document lineage for new content
+    target_logical_id = logical_document_id
+    if not target_logical_id:
+        db_path = get_db_path()
+        conn = sqlite3.connect(db_path)
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT logical_document_id FROM documents WHERE filename = ? AND (owner_id = ? OR visibility = 'ORGANIZATION') ORDER BY version DESC LIMIT 1",
+                (clean_name, user_id)
+            )
+            match = cur.fetchone()
+            if match and match[0]:
+                target_logical_id = match[0]
+        finally:
+            conn.close()
 
     # 6. Secure target storage location inside the workspace
     upload_dir = os.path.abspath("data/knowledge_base")
@@ -1526,12 +1569,37 @@ async def upload_document(
             owner_department_name=user_dept_name,
             visibility=clean_visibility,
             original_filename=clean_name,
-            current_user=current_user
+            current_user=current_user,
+            logical_document_id=target_logical_id,
+            version_notes=version_notes or ""
         )
         
         doc_info = rag_service.get_document(doc_id)
-        real_chunk_count = doc_info.get("chunk_count", 0) if doc_info else 0
-        real_status = doc_info.get("status", "indexed") if doc_info else "indexed"
+        if isinstance(doc_info, dict):
+            real_chunk_count = doc_info.get("chunk_count", 0) or 0
+            real_status = doc_info.get("status", "indexed") or "indexed"
+            raw_v = doc_info.get("version", 1)
+            doc_version = int(raw_v) if isinstance(raw_v, (int, str)) and str(raw_v).isdigit() else 1
+            doc_logical_id = doc_info.get("logical_document_id") or target_logical_id or doc_id
+            doc_is_latest = bool(doc_info.get("is_latest", True))
+            doc_parent_id = doc_info.get("parent_document_id")
+            doc_notes = doc_info.get("version_notes", "") or version_notes or ""
+            doc_category = doc_info.get("category", detection.category)
+            doc_file_type = doc_info.get("document_type", detection.file_type)
+            doc_mime_type = doc_info.get("mime_type", detection.mime_type)
+            doc_extraction = doc_info.get("extraction_method", detection.extraction_method)
+        else:
+            real_chunk_count = 0
+            real_status = "indexed"
+            doc_version = 1
+            doc_logical_id = target_logical_id or doc_id
+            doc_is_latest = True
+            doc_parent_id = None
+            doc_notes = version_notes or ""
+            doc_category = detection.category
+            doc_file_type = detection.file_type
+            doc_mime_type = detection.mime_type
+            doc_extraction = detection.extraction_method
 
         # Log DOCUMENT_UPLOADED and DOCUMENT_INDEXED
         AuditLogger.log_event(
@@ -1541,7 +1609,7 @@ async def upload_document(
             resource=clean_name,
             user_id=user_id,
             username=username,
-            metadata={"filename": clean_name, "owner_id": user_id, "id": doc_id, "chunk_count": real_chunk_count}
+            metadata={"filename": clean_name, "owner_id": user_id, "id": doc_id, "chunk_count": real_chunk_count, "version": doc_version, "logical_document_id": doc_logical_id}
         )
         AuditLogger.log_event(
             action="DOCUMENT_INDEXED",
@@ -1550,17 +1618,24 @@ async def upload_document(
             resource=clean_name,
             user_id=user_id,
             username=username,
-            metadata={"filename": clean_name, "owner_id": user_id, "id": doc_id, "chunk_count": real_chunk_count}
+            metadata={"filename": clean_name, "owner_id": user_id, "id": doc_id, "chunk_count": real_chunk_count, "version": doc_version, "logical_document_id": doc_logical_id}
         )
         
+        comparison_summary = None
+        if doc_parent_id and doc_version > 1:
+            try:
+                comparison_summary = rag_service.compare_document_versions(doc_parent_id, doc_id)
+            except Exception as e:
+                logging.getLogger("aegis.app").warning(f"Could not calculate comparison summary for new version: {e}")
+
         return {
             "id": doc_id,
             "document_id": doc_id,
             "filename": clean_name,
-            "category": doc_info.get("category", detection.category) if doc_info else detection.category,
-            "file_type": doc_info.get("document_type", detection.file_type) if doc_info else detection.file_type,
-            "mime_type": doc_info.get("mime_type", detection.mime_type) if doc_info else detection.mime_type,
-            "extraction_method": doc_info.get("extraction_method", detection.extraction_method) if doc_info else detection.extraction_method,
+            "category": doc_category,
+            "file_type": doc_file_type,
+            "mime_type": doc_mime_type,
+            "extraction_method": doc_extraction,
             "status": real_status,
             "uploaded_at": int(time.time()),
             "chunk_count": real_chunk_count,
@@ -1569,7 +1644,15 @@ async def upload_document(
             "owner_username": username,
             "owner_department_id": user_dept_id,
             "owner_department_name": user_dept_name,
-            "visibility": clean_visibility
+            "visibility": clean_visibility,
+            "logical_document_id": doc_logical_id,
+            "version": doc_version,
+            "is_latest": doc_is_latest,
+            "parent_document_id": doc_parent_id,
+            "version_notes": doc_notes,
+            "is_duplicate": False,
+            "message": "Document version created successfully." if (isinstance(doc_version, int) and doc_version > 1) else "Document uploaded and indexed successfully.",
+            "comparison_summary": comparison_summary
         }
     except HTTPException:
         if os.path.exists(target_path):
@@ -1602,6 +1685,136 @@ async def upload_document(
         elif isinstance(e, SafePathViolationError):
             raise HTTPException(status_code=400, detail="Path traversal attempt blocked.")
         raise HTTPException(status_code=500, detail=f"Document indexing failed: {e}")
+
+@app.get("/documents/{id}/compare/{target_id}", tags=["RAG Operations"])
+@app.get("/api/documents/{id}/compare/{target_id}", tags=["RAG Operations"])
+async def compare_documents(id: str, target_id: str, current_user = Depends(get_current_user)):
+    """
+    Compares two versions of a document content-by-content (page-level and chunk-level fingerprints).
+    Enforces authorization on both document versions and logs tamper-evident audit record.
+    """
+    base_doc = _resolve_document_info(id, current_user)
+    if not base_doc:
+        raise HTTPException(status_code=404, detail=f"Base document '{id}' not found.")
+
+    if not can_access_document(current_user, base_doc, "READ"):
+        user_attrs = _extract_user_attrs(current_user)
+        AuditLogger.log_event(
+            action="DOCUMENT_ACCESS_DENIED",
+            component="app.main",
+            status="failure",
+            resource=base_doc.get("filename", id),
+            user_id=user_attrs["id"],
+            username=user_attrs["username"],
+            metadata={"document_id": id, "operation": "compare_documents"}
+        )
+        raise HTTPException(status_code=403, detail="Access denied to base document.")
+
+    target_doc = _resolve_document_info(target_id, current_user)
+    if not target_doc:
+        raise HTTPException(status_code=404, detail=f"Target document '{target_id}' not found.")
+
+    if not can_access_document(current_user, target_doc, "READ"):
+        user_attrs = _extract_user_attrs(current_user)
+        AuditLogger.log_event(
+            action="DOCUMENT_ACCESS_DENIED",
+            component="app.main",
+            status="failure",
+            resource=target_doc.get("filename", target_id),
+            user_id=user_attrs["id"],
+            username=user_attrs["username"],
+            metadata={"document_id": target_id, "operation": "compare_documents"}
+        )
+        raise HTTPException(status_code=403, detail="Access denied to target document.")
+
+    try:
+        diff_result = rag_service.compare_document_versions(base_doc["id"], target_doc["id"])
+    except Exception as e:
+        logging.getLogger("aegis.app").error(f"Version comparison error: {e}")
+        raise HTTPException(status_code=500, detail=f"Document version comparison failed: {e}")
+
+    user_attrs = _extract_user_attrs(current_user)
+    AuditLogger.log_event(
+        action="DOCUMENT_VERSION_COMPARED",
+        component="app.main",
+        status="success",
+        resource=target_doc.get("filename", target_id),
+        user_id=user_attrs["id"],
+        username=user_attrs["username"],
+        metadata={
+            "base_document_id": base_doc["id"],
+            "target_document_id": target_doc["id"],
+            "base_version": diff_result.get("base_version", 1),
+            "target_version": diff_result.get("target_version", 1),
+            "pages_unchanged": diff_result.get("pages_unchanged", 0),
+            "pages_changed": diff_result.get("pages_changed", 0),
+            "pages_added": diff_result.get("pages_added", 0),
+            "pages_removed": diff_result.get("pages_removed", 0),
+            "chunks_reused": diff_result.get("chunks_reused", 0),
+            "chunks_computed": diff_result.get("chunks_computed", 0),
+            "is_identical": 1 if diff_result.get("is_identical") else 0
+        }
+    )
+
+    return diff_result
+
+@app.get("/documents/{id}/versions", tags=["RAG Operations"])
+@app.get("/api/documents/{id}/versions", tags=["RAG Operations"])
+async def get_document_version_history(id: str, current_user = Depends(get_current_user)):
+    """Retrieves all accessible version history for a logical document family."""
+    doc_info = _resolve_document_info(id, current_user)
+    if not doc_info:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+    if not can_access_document(current_user, doc_info, "READ"):
+        user_attrs = _extract_user_attrs(current_user)
+        AuditLogger.log_event(
+            action="DOCUMENT_ACCESS_DENIED",
+            component="app.main",
+            status="failure",
+            resource=doc_info.get("filename", id),
+            user_id=user_attrs["id"],
+            username=user_attrs["username"],
+            metadata={"document_id": id, "operation": "get_versions"}
+        )
+        raise HTTPException(status_code=403, detail="Access denied.")
+
+    logical_id = doc_info.get("logical_document_id") or id
+    accessible_ids = get_accessible_document_ids(current_user, permission="READ")
+    versions = rag_service.get_document_versions(logical_id, accessible_document_ids=accessible_ids)
+    
+    result = []
+    for v in versions:
+        if not can_access_document(current_user, v, "READ"):
+            continue
+        v_id = v.get("id") or v.get("document_id")
+        result.append({
+            "id": v_id,
+            "document_id": v_id,
+            "filename": v.get("filename"),
+            "status": v.get("status"),
+            "uploaded_at": v.get("ingested_at") or v.get("uploaded_at") or v.get("created_at"),
+            "chunk_count": v.get("chunk_count", 0),
+            "file_size": v.get("file_size", 0),
+            "owner_id": v.get("owner_id"),
+            "owner_username": v.get("owner_username", ""),
+            "owner_department_id": v.get("owner_department_id"),
+            "owner_department_name": v.get("owner_department_name"),
+            "visibility": v.get("visibility"),
+            "category": v.get("category"),
+            "document_type": v.get("document_type"),
+            "mime_type": v.get("mime_type"),
+            "logical_document_id": v.get("logical_document_id") or v_id,
+            "version": v.get("version", 1) or 1,
+            "is_latest": bool(v.get("is_latest", 1)),
+            "parent_document_id": v.get("parent_document_id"),
+            "version_notes": v.get("version_notes", ""),
+            "can_download": can_access_document(current_user, v, "DOWNLOAD"),
+            "can_share": can_access_document(current_user, v, "SHARE") or can_access_document(current_user, v, "MANAGE"),
+            "can_delete": can_access_document(current_user, v, "DELETE"),
+            "can_manage": can_access_document(current_user, v, "MANAGE")
+        })
+    return result
 
 class VisibilityUpdateRequest(BaseModel):
     visibility: str
@@ -1773,6 +1986,68 @@ async def revoke_document_permission(id: str, perm_id: int, current_user = Depen
         return {"status": "success", "message": "Permission grant revoked."}
     finally:
         conn.close()
+
+@app.post("/documents/{id}/request-access", tags=["Document Permissions"])
+@app.post("/api/documents/{id}/request-access", tags=["Document Permissions"])
+async def request_document_access(
+    id: str,
+    payload: Optional[AccessRequestCreate] = None,
+    current_user = Depends(get_current_user)
+):
+    """
+    Submits an access request for an existing document or artifact.
+    Does not leak confidential metadata (owner name, internal file paths, or restricted titles) to unauthorized users.
+    """
+    user_attrs = _extract_user_attrs(current_user)
+    perm_req = payload.permission if payload else "READ"
+    reason = payload.reason if payload else "Access requested"
+    res_type = payload.resource_type if payload else "SOURCE_DOCUMENT"
+
+    # Check if user already has access to source document
+    doc_info = _resolve_document_info(id, current_user)
+    if doc_info and can_access_document(current_user, doc_info, perm_req):
+        return {
+            "status": "ALREADY_AUTHORIZED",
+            "message": "You already have authorized access to this document.",
+            "resource_id": id,
+            "access_request_id": None
+        }
+
+    # Resolve owner department if possible
+    conn = sqlite3.connect(get_db_path())
+    conn.row_factory = sqlite3.Row
+    owner_dept_id = None
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT owner_department_id FROM documents WHERE id = ?", (str(id),))
+        row = cursor.fetchone()
+        if row and row["owner_department_id"]:
+            owner_dept_id = row["owner_department_id"]
+        else:
+            cursor.execute("SELECT owner_department_id FROM generated_documents WHERE id = ?", (str(id),))
+            g_row = cursor.fetchone()
+            if g_row:
+                res_type = "GENERATED_DOCUMENT"
+                owner_dept_id = g_row["owner_department_id"]
+    finally:
+        conn.close()
+
+    access_req = approval_service.create_access_request(
+        requester=current_user,
+        resource_type=res_type,
+        resource_id=id,
+        permission_requested=perm_req,
+        reason=reason,
+        department_id=owner_dept_id
+    )
+
+    return {
+        "status": "ACCESS_REQUESTED",
+        "message": "Access request submitted for authorization review.",
+        "access_request_id": access_req.get("id"),
+        "resource_type": res_type,
+        "permission_requested": perm_req
+    }
 
 @app.patch("/documents/{id}/visibility", tags=["Document Permissions"])
 async def update_document_visibility(
@@ -2260,6 +2535,42 @@ async def list_pending_approvals(
         department_id=target_dept_id,
         status=status if status else None,
         limit=bounded_limit
+    )
+
+    formatted = [_format_approval_item(r) for r in requests]
+    return {
+        "success": True,
+        "total": len(formatted),
+        "approvals": formatted
+    }
+
+
+@app.get("/api/approvals/my", tags=["Human-in-the-Loop Approvals"])
+async def list_my_approvals(
+    status: Optional[str] = Query(None, description="Optional status filter"),
+    limit: int = Query(50, ge=1, le=200),
+    current_user = Depends(get_current_user)
+):
+    """
+    Returns approval and access requests initiated by the authenticated user.
+    Permits standard operators to track the progress and deliverables of their own requests.
+    """
+    user_attrs = _extract_user_attrs(current_user)
+    user_id = user_attrs.get("id")
+    if not user_id:
+        return {"success": True, "total": 0, "approvals": []}
+
+    status_enum = None
+    if status and status.upper() != "ALL":
+        try:
+            status_enum = ApprovalStatus(status.upper().strip())
+        except ValueError:
+            pass
+
+    requests = approval_service.list_requests(
+        requester_id=user_id,
+        status=status_enum,
+        limit=limit
     )
 
     formatted = [_format_approval_item(r) for r in requests]

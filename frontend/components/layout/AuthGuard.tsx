@@ -18,7 +18,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   // Render high-fidelity security loader
   if (loading) {
     return (
-      <div className="h-screen w-screen bg-[#0a0f1d] flex flex-col items-center justify-center space-y-4">
+      <div role="status" aria-live="polite" className="aegis-auth-state h-screen w-screen bg-[#0a0f1d] flex flex-col items-center justify-center space-y-4">
         <div className="relative flex items-center justify-center">
           {/* Pulsing glow ring */}
           <div className="absolute h-12 w-12 rounded-full border border-blue-500/30 animate-ping opacity-70" />
@@ -36,7 +36,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   // If loading is done but no user, render redirecting state
   if (!user) {
     return (
-      <div className="h-screen w-screen bg-[#070b14] flex flex-col items-center justify-center space-y-3 font-sans">
+      <div role="status" aria-live="polite" className="aegis-auth-state h-screen w-screen bg-[#070b14] flex flex-col items-center justify-center space-y-3 font-sans">
         <div className="h-9 w-9 rounded-lg bg-blue-500/10 border border-blue-500/30 flex items-center justify-center text-blue-400">
           <ShieldAlert className="h-5 w-5 animate-pulse" />
         </div>

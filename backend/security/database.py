@@ -239,6 +239,11 @@ def init_db() -> None:
             ("owner_department_name", "TEXT DEFAULT ''"),
             ("visibility", "TEXT DEFAULT 'PRIVATE'"),
             ("status", "TEXT DEFAULT 'indexed'"),
+            ("logical_document_id", "TEXT"),
+            ("version", "INTEGER DEFAULT 1"),
+            ("is_latest", "INTEGER DEFAULT 1"),
+            ("parent_document_id", "TEXT"),
+            ("version_notes", "TEXT DEFAULT ''"),
             ("created_at", "TEXT"),
             ("updated_at", "TEXT")
         ]:
@@ -258,6 +263,17 @@ def init_db() -> None:
                 owner_department_name = (SELECT department_name FROM users WHERE users.id = documents.owner_id)
             WHERE (owner_department_id IS NULL OR owner_department_name IS NULL OR owner_department_name = '') AND owner_id > 0
         """)
+        # Backfill document logical_document_id, version, and is_latest for existing unversioned documents
+        cursor.execute("""
+            UPDATE documents SET 
+                logical_document_id = id,
+                version = 1,
+                is_latest = 1
+            WHERE logical_document_id IS NULL OR logical_document_id = ''
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_documents_logical_id ON documents(logical_document_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_documents_is_latest ON documents(is_latest)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_documents_content_hash ON documents(content_hash)")
         conn.commit()
 
         cursor.execute("""
@@ -296,6 +312,13 @@ def init_db() -> None:
             ("conversation_id", "TEXT DEFAULT ''"),
             ("status", "TEXT DEFAULT 'completed'"),
             ("file_path", "TEXT"),
+            ("source_logical_document_id", "TEXT"),
+            ("source_version", "INTEGER DEFAULT 1"),
+            ("source_content_hash", "TEXT"),
+            ("request_fingerprint", "TEXT"),
+            ("approval_id", "TEXT"),
+            ("approval_status", "TEXT"),
+            ("reused_count", "INTEGER DEFAULT 0"),
             ("created_at", "TEXT"),
             ("updated_at", "TEXT")
         ]:
@@ -304,6 +327,11 @@ def init_db() -> None:
                 conn.commit()
             except sqlite3.OperationalError:
                 pass
+
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_gen_docs_request_fingerprint ON generated_documents(request_fingerprint)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_gen_docs_source_hash ON generated_documents(source_content_hash)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_gen_docs_source_version ON generated_documents(source_logical_document_id, source_version)")
+        conn.commit()
 
         # Backfill owner_id and owner_department for generated_documents linked to conversations
         try:
@@ -401,6 +429,9 @@ def init_db() -> None:
                 plan_id TEXT,
                 conversation_id TEXT,
                 step_id TEXT,
+                resource_type TEXT,
+                resource_id TEXT,
+                permission_requested TEXT NOT NULL DEFAULT 'READ',
                 requester_id INTEGER,
                 requester_username TEXT NOT NULL DEFAULT '',
                 reviewer_id INTEGER,
@@ -425,6 +456,9 @@ def init_db() -> None:
             ("plan_id", "TEXT"),
             ("conversation_id", "TEXT"),
             ("step_id", "TEXT"),
+            ("resource_type", "TEXT"),
+            ("resource_id", "TEXT"),
+            ("permission_requested", "TEXT NOT NULL DEFAULT 'READ'"),
             ("requester_id", "INTEGER"),
             ("requester_username", "TEXT NOT NULL DEFAULT ''"),
             ("reviewer_id", "INTEGER"),
@@ -454,6 +488,7 @@ def init_db() -> None:
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_approval_department ON approval_requests(department_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_approval_conversation ON approval_requests(conversation_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_approval_plan ON approval_requests(plan_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_approval_resource ON approval_requests(resource_id)")
 
         conn.commit()
     finally:

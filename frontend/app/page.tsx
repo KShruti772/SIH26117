@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Drawer } from "antd";
+import { Drawer, Modal } from "antd";
 import Sidebar, { TabId } from "../components/layout/Sidebar";
 import AppShell from "../components/layout/AppShell";
 import AuthGuard from "../components/layout/AuthGuard";
@@ -91,10 +91,19 @@ import {
   Clock
 } from "lucide-react";
 
+function assistantRequestFailed(value: { success?: boolean; agent_state?: string; error_detail?: string; metadata?: Record<string, unknown>; plan?: { status?: string }; execution_events?: ExecutionEvent[]; sandbox_execution?: { success?: boolean } }): boolean {
+  const state = value.agent_state || value.metadata?.agent_state;
+  return value.success === false || Boolean(value.error_detail) || value.metadata?.success === false
+    || ["FAILED", "PARTIAL", "CANCELLED"].includes(String(state || ""))
+    || ["FAILED", "PARTIAL", "CANCELLED"].includes(value.plan?.status || "")
+    || value.execution_events?.at(-1)?.event_type === "EXECUTION_FAILED";
+}
+
 interface Message {
   id: string;
   role: "user" | "assistant";
   content: string;
+  contentKind?: "answer" | "diagnostic";
   timestamp: Date;
   status: "sending" | "success" | "error";
   sources?: Array<{ filename: string; page_number: number; text?: string; distance?: number }>;
@@ -155,120 +164,118 @@ function renderWhenPresent<T>(value: T | null, render: (value: T) => React.React
 }
 
 function LandingPage() {
-  const router = useRouter();
-  
+  const workflows = [
+    { icon: FileText, title: "Evidence-backed document analysis", text: "Ask questions about procedures, manuals and engineering documents, then inspect the source references behind the answer." },
+    { icon: Database, title: "Authorised knowledge retrieval", text: "Search organisational knowledge within your permitted document scope, with evidence available for closer review." },
+    { icon: FileSignature, title: "Traceable report preparation", text: "Prepare document-based reports and download generated deliverables for review and further work." },
+    { icon: Code, title: "Controlled code execution", text: "Run Python tasks in a restricted execution environment and inspect returned output and execution details." },
+    { icon: FileCheck, title: "Human approval", text: "Review proposed actions, revise or reject them, and resume workflows that require an authorised human decision." },
+  ];
+  const steps = [
+    { title: "Authorised sources", text: "Start with documents you are permitted to use." },
+    { title: "Retrieval and evidence", text: "Find relevant material and inspect its references." },
+    { title: "AI-assisted work", text: "Analyse, prepare a report or run a code task." },
+    { title: "Review and output", text: "Review the result and approve gated actions." },
+    { title: "Audit trail", text: "Inspect recorded operations in the audit ledger." },
+  ];
+
   return (
-    <div className="min-h-screen bg-[#070c14] text-[#f8fafc] flex flex-col font-mono selection:bg-blue-500/30">
-      {/* Landing Navbar */}
-      <header className="h-16 border-b border-white/5 bg-[#070c14]/85 backdrop-blur-md px-6 flex items-center justify-between sticky top-0 z-50">
-        <div className="flex items-center space-x-3">
-          <div className="h-8 w-8 rounded bg-blue-500/10 border border-blue-500/30 flex items-center justify-center text-blue-400">
-            <ShieldCheck className="h-5 w-5" />
-          </div>
-          <div className="flex flex-col">
-            <span className="text-xs font-bold tracking-wider text-slate-100">AEGIS // WORKBENCH</span>
-            <span className="text-[9px] text-slate-500 tracking-wider">Air-Gapped Node Console</span>
-          </div>
-        </div>
-        <div>
-          <button
-            onClick={() => router.push("/login")}
-            className="text-xs font-semibold px-4 py-2 rounded bg-blue-600 hover:bg-blue-500 text-white border border-blue-500/20 transition-all cursor-pointer font-mono"
-          >
-            Authorized Login
-          </button>
+    <div className="aegis-landing" id="top">
+      <a className="aegis-landing-skip" href="#landing-main">Skip to main content</a>
+      <header className="aegis-landing-header" style={{ background: "var(--element-bg)" }}>
+        <div className="aegis-landing-width aegis-landing-header-inner">
+          <a href="#top" className="aegis-landing-brand" aria-label="AEGIS home">
+            <span className="aegis-landing-mark"><ShieldCheck aria-hidden="true" size={22} /></span>
+            <span><strong>AEGIS</strong><span className="aegis-landing-brand-copy">Sovereign AI Workbench</span></span>
+          </a>
+          <nav className="aegis-landing-nav" aria-label="Main navigation">
+            <a href="#workflows">Workflows</a>
+            <a href="#how-it-works">How it works</a>
+            <a href="/login" className="aegis-landing-cta aegis-landing-cta-small" style={{ background: "var(--accent-primary)", color: "var(--background)", borderColor: "var(--accent-primary)" }}>Sign in <ChevronRight aria-hidden="true" size={16} /></a>
+          </nav>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 max-w-5xl mx-auto px-6 py-16 space-y-20">
-        {/* Hero Section */}
-        <section className="text-center space-y-6 py-8 max-w-3xl mx-auto">
-          <div className="inline-flex items-center space-x-2 px-3 py-1.5 rounded bg-blue-500/5 border border-blue-500/15 text-blue-400 text-[9px] uppercase font-bold tracking-widest mx-auto">
-            <span className="h-1.5 w-1.5 rounded-full bg-blue-400 animate-pulse"></span>
-            <span>Local Processing Gated Node</span>
-          </div>
-          <h1 className="text-4xl font-bold tracking-tight text-slate-100 uppercase font-mono">
-            AEGIS
-          </h1>
-          <h2 className="text-sm font-bold text-slate-400 tracking-wider uppercase mt-2">
-            CONFIDENTIAL INDUSTRIAL AGENTIC WORKBENCH
-          </h2>
-          <p className="text-xs text-slate-400 leading-relaxed font-mono max-w-2xl mx-auto mt-4 border-y border-white/5 py-4">
-            Sovereign AI for environments where data cannot leave the organization.
-          </p>
-          <div className="flex items-center justify-center space-x-4 pt-6">
-            <button
-              onClick={() => alert("Access Request: Please request credentials provisioning from the system administrator.")}
-              className="text-xs font-bold px-6 py-3 rounded bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 transition-all cursor-pointer font-mono"
-            >
-              Request Secure Access
-            </button>
-            <button
-              onClick={() => router.push("/login")}
-              className="text-xs font-bold px-6 py-3 rounded bg-blue-600 hover:bg-blue-500 text-white border border-blue-500/20 transition-all cursor-pointer font-mono"
-            >
-              Explore Workbench
-            </button>
-          </div>
-        </section>
-
-        {/* Pillars */}
-        <section className="grid grid-cols-1 md:grid-cols-4 gap-6">
-          <div className="bg-[#090e1a]/80 border border-white/5 rounded p-5 space-y-3">
-            <span className="text-[10px] font-bold text-blue-400 uppercase tracking-wider block font-mono">01 — AIR-GAPPED AI</span>
-            <p className="text-[11px] text-slate-450 leading-relaxed font-mono">
-              Local inference without cloud dependency. Run models entirely on local hardware.
-            </p>
-          </div>
-          <div className="bg-[#090e1a]/80 border border-white/5 rounded p-5 space-y-3">
-            <span className="text-[10px] font-bold text-blue-400 uppercase tracking-wider block font-mono">02 — SOVEREIGN RAG</span>
-            <p className="text-[11px] text-slate-450 leading-relaxed font-mono">
-              Private organizational documents remain inside the local infrastructure.
-            </p>
-          </div>
-          <div className="bg-[#090e1a]/80 border border-white/5 rounded p-5 space-y-3">
-            <span className="text-[10px] font-bold text-blue-400 uppercase tracking-wider block font-mono">03 — CONTROLLED EXECUTION</span>
-            <p className="text-[11px] text-slate-450 leading-relaxed font-mono">
-              AI-generated code executes inside an isolated restricted subprocess sandbox.
-            </p>
-          </div>
-          <div className="bg-[#090e1a]/80 border border-white/5 rounded p-5 space-y-3">
-            <span className="text-[10px] font-bold text-blue-400 uppercase tracking-wider block font-mono">04 — COMPLETE AUDITABILITY</span>
-            <p className="text-[11px] text-slate-450 leading-relaxed font-mono">
-              Authentication, AI operations, model switches and security events are logged locally.
-            </p>
-          </div>
-        </section>
-
-        {/* Architecture visualization */}
-        <section className="bg-black/25 border border-white/5 rounded p-8 space-y-6 font-mono">
-          <div className="text-center text-[10px] font-bold text-slate-500 uppercase tracking-wider">AEGIS DATAFLOW ARTIFACT</div>
-          <div className="flex flex-col md:flex-row items-center justify-center gap-4 text-xs">
-            <div className="px-4 py-2 bg-[#090e1a] border border-white/10 rounded text-slate-200">USER</div>
-            <div className="text-slate-500">→</div>
-            <div className="px-4 py-2 bg-[#090e1a] border border-white/10 rounded text-blue-450 font-bold">AEGIS ACCESS CONTROL</div>
-            <div className="text-slate-500">→</div>
-            <div className="px-5 py-4 bg-[#090e1a] border border-white/10 rounded text-slate-200 text-center space-y-2">
-              <div className="font-bold text-slate-400 border-b border-white/5 pb-1">LOCAL AI RUNTIME</div>
-              <div className="text-[10px] text-slate-400">Local LLM | Local RAG | ChromaDB | Secure Sandbox</div>
+      <main id="landing-main" tabIndex={-1}>
+        <section className="aegis-landing-width aegis-landing-hero" style={{ paddingBlock: "clamp(48px, 7vw, 112px)", gap: "clamp(32px, 5vw, 64px)" }} aria-labelledby="landing-title">
+          <div className="aegis-landing-hero-copy">
+            <p className="aegis-landing-eyebrow" style={{ color: "var(--accent-primary)" }}>Confidential industrial knowledge work</p>
+            <h1 id="landing-title" style={{ fontSize: "clamp(36px, 4.6vw, 64px)", letterSpacing: "-.045em", lineHeight: 1.08 }}>Sovereign Evidence-to-Action Workbench</h1>
+            <p className="aegis-landing-lead">A private AI workbench for analysing authorised documents, preparing traceable outputs and carrying out controlled AI-assisted work.</p>
+            <div className="aegis-landing-actions">
+              <a href="/login" className="aegis-landing-cta" style={{ background: "var(--accent-primary)", color: "var(--background)", borderColor: "var(--accent-primary)", minHeight: 48 }}>Sign in to workbench <ChevronRight aria-hidden="true" size={18} /></a>
+              <a href="#product-preview" className="aegis-landing-secondary" style={{ padding: "10px 16px", border: "1px solid var(--card-border)", borderRadius: "var(--radius-md)", background: "var(--panel-bg)" }}>See the workspace <ChevronDown aria-hidden="true" size={16} /></a>
             </div>
-            <div className="text-slate-500">→</div>
-            <div className="px-4 py-2 bg-[#090e1a] border border-white/10 rounded text-slate-200">LOCAL AUDIT LEDGER</div>
+            <p className="aegis-landing-deployment">Designed for organisation-managed, on-premise deployment.</p>
+            <ul className="aegis-landing-principles" aria-label="Product principles">
+              <li><FileText aria-hidden="true" size={17} /> Evidence traceability</li>
+              <li><FileCheck aria-hidden="true" size={17} /> Human oversight</li>
+              <li><Terminal aria-hidden="true" size={17} /> Controlled execution</li>
+            </ul>
           </div>
-          <div className="text-center text-xs font-bold text-emerald-450 uppercase animate-pulse pt-2">
-            NO DATA LEAVES THE NODE
+
+          <figure id="product-preview" className="aegis-landing-preview" style={{ borderColor: "var(--card-border)", boxShadow: "0 20px 48px rgba(0, 0, 0, .18)" }}>
+            <div className="aegis-landing-preview-bar"><span><Layers aria-hidden="true" size={17} /> AEGIS workspace</span><span>Interface preview</span></div>
+            <div className="aegis-landing-preview-layout">
+              <div className="aegis-landing-preview-rail">
+                <p>Knowledge</p>
+                <ul aria-label="Workspaces shown in preview">
+                  <li><FileText aria-hidden="true" size={16} /> Documents</li>
+                  <li className="aegis-landing-preview-selected"><Database aria-hidden="true" size={16} /> Knowledge Base</li>
+                  <li><FileCheck aria-hidden="true" size={16} /> Human Approvals</li>
+                  <li><Terminal aria-hidden="true" size={16} /> Sandbox</li>
+                </ul>
+              </div>
+              <div className="aegis-landing-preview-content">
+                <h2>Knowledge Base</h2>
+                <p>Review answers alongside source evidence.</p>
+                <div className="aegis-landing-preview-scope"><span>Document scope</span><strong>Your authorised document collection</strong></div>
+                <div className="aegis-landing-preview-query"><Search aria-hidden="true" size={17} /><span>Your document question appears here.</span></div>
+                <div className="aegis-landing-preview-answer"><span className="aegis-landing-preview-label">Answer and evidence</span><p>Responses and document references appear together when supporting evidence is available.</p><div className="aegis-landing-preview-source"><FileText aria-hidden="true" size={17} /><span>Source document · Page reference</span></div></div>
+              </div>
+            </div>
+            <figcaption>Illustrative layout of the existing Knowledge Base. No live session, document data or runtime status is shown.</figcaption>
+          </figure>
+        </section>
+
+        <section id="workflows" className="aegis-landing-section aegis-landing-width aegis-landing-workflows" aria-labelledby="workflows-title">
+          <div className="aegis-landing-section-intro">
+            <p className="aegis-landing-eyebrow" style={{ color: "var(--accent-primary)" }}>One workspace, practical outcomes</p>
+            <h2 id="workflows-title">From organisational knowledge to reviewable work.</h2>
+            <p>Built for the documents, decisions and technical tasks that matter in manufacturing, refining and engineering environments.</p>
+          </div>
+          <ul className="aegis-landing-workflow-grid">
+            {workflows.map(({ icon: Icon, title, text }) => (
+              <li key={title} style={{ padding: "var(--space-6)", background: "var(--panel-bg)", border: "1px solid var(--card-border)", borderRadius: "var(--radius-lg)" }}><Icon className="aegis-landing-workflow-icon" aria-hidden="true" size={24} /><h3>{title}</h3><p>{text}</p></li>
+            ))}
+          </ul>
+        </section>
+
+        <section id="how-it-works" className="aegis-landing-method" aria-labelledby="method-title">
+          <div className="aegis-landing-width aegis-landing-section">
+            <div className="aegis-landing-section-intro"><p className="aegis-landing-eyebrow" style={{ color: "var(--accent-primary)" }}>How it works</p><h2 id="method-title">Keep evidence in view at every step.</h2><p>A connected path from permitted source material to an output you can inspect.</p></div>
+            <ol className="aegis-landing-steps">
+              {steps.map(({ title, text }, index) => <li key={title} style={{ padding: "20px 16px", borderTopColor: "var(--accent-primary)", background: "var(--panel-bg)", borderRadius: "var(--radius-md)" }}><span className="aegis-landing-step-number" aria-hidden="true">0{index + 1}</span><h3>{title}</h3><p>{text}</p></li>)}
+            </ol>
+          </div>
+        </section>
+
+        <section id="oversight" className="aegis-landing-width aegis-landing-section" aria-labelledby="oversight-title">
+          <div className="aegis-landing-section-intro"><p className="aegis-landing-eyebrow" style={{ color: "var(--accent-primary)" }}>Designed for accountable work</p><h2 id="oversight-title">Evidence, execution and oversight belong together.</h2></div>
+          <div className="aegis-landing-differentiators">
+            <article style={{ padding: "var(--space-6)", border: "1px solid var(--card-border)", borderRadius: "var(--radius-lg)", background: "var(--panel-bg)" }}><h3>Inspect the basis of an answer</h3><p>Review document references and supporting material alongside generated responses, rather than relying on the answer alone.</p></article>
+            <article style={{ padding: "var(--space-6)", border: "1px solid var(--card-border)", borderRadius: "var(--radius-lg)", background: "var(--panel-bg)" }}><h3>Keep actions reviewable</h3><p>Inspect execution details and use human approval for gated workflows before continuing to an output.</p></article>
+            <article style={{ padding: "var(--space-6)", border: "1px solid var(--card-border)", borderRadius: "var(--radius-lg)", background: "var(--panel-bg)" }}><h3>Manage your deployment boundary</h3><p>AEGIS is designed for local inference and organisation-managed knowledge storage. Network isolation and active controls depend on deployment configuration.</p></article>
           </div>
         </section>
       </main>
 
-      {/* System Status Strip */}
-      <footer className="border-t border-white/5 bg-black/40 h-12 flex items-center justify-around px-6 font-mono text-[10px] text-slate-500 overflow-x-auto whitespace-nowrap">
-        <div>CORE: <span className="text-emerald-400 font-bold">LOCAL</span></div>
-        <div>INFERENCE: <span className="text-emerald-400 font-bold">ON-PREMISE</span></div>
-        <div>RAG: <span className="text-emerald-400 font-bold">LOCAL</span></div>
-        <div>AUDIT: <span className="text-emerald-400 font-bold">ENABLED</span></div>
-        <div>CLOUD DATA: <span className="text-rose-500 font-bold">DISABLED</span></div>
+      <footer className="aegis-landing-footer">
+        <div className="aegis-landing-width aegis-landing-footer-inner">
+          <div><strong>AEGIS</strong><p>Sovereign Evidence-to-Action Workbench</p><p className="aegis-landing-project">SIH 2026 · Problem statement SIH26117</p></div>
+          <nav aria-label="Footer navigation"><a href="#workflows">Explore workflows</a><a href="#how-it-works">How it works</a><a href="/login">Sign in to AEGIS</a></nav>
+          <div className="aegis-landing-access"><h2>Need access?</h2><p>Contact your organisation&apos;s AEGIS administrator to provision an account and assign your role and department. Access is managed by your organisation.</p></div>
+        </div>
       </footer>
     </div>
   );
@@ -277,6 +284,7 @@ function LandingPage() {
 export default function Home() {
   const router = useRouter();
   const { user, loading, refreshProfile } = useAuth();
+  const workspaceReady = !loading && !!user && !user.must_change_password;
   const userRole = (user?.role || "user").toLowerCase();
   const isAuthorizedReviewer = ["admin", "reviewer", "supervisor", "lead"].includes(userRole);
   const [activeTab, setActiveTab] = useState<TabId>("dashboard");
@@ -347,17 +355,20 @@ export default function Home() {
   
   // RAG / Knowledge Base states
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
-  const [documentsLoading, setDocumentsLoading] = useState(false);
+  const [documentsLoading, setDocumentsLoading] = useState(true);
   const [documentsError, setDocumentsError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadProgressStage, setUploadProgressStage] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [lastUploadDoc, setLastUploadDoc] = useState<DocumentInfo | null>(null);
   const [uploadFailedStage, setUploadFailedStage] = useState<string | null>(null);
   const [reindexingDocId, setReindexingDocId] = useState<string | null>(null);
   const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
   const [docSearchQuery, setDocSearchQuery] = useState("");
+  const [conversationSearchQuery, setConversationSearchQuery] = useState("");
+  const composingPrompt = useRef(false);
   const [docStatusFilter, setDocStatusFilter] = useState("");
   const [docTypeFilter, setDocTypeFilter] = useState("");
 
@@ -373,7 +384,7 @@ export default function Home() {
   // Model management states
   const [modelRegistry, setModelRegistry] = useState<ModelProfile[]>([]);
   const [currentModel, setCurrentModel] = useState<ModelProfile | null>(null);
-  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [swappingModelId, setSwappingModelId] = useState<string | null>(null);
   const [swapMessage, setSwapMessage] = useState<{ type: "success" | "info" | "error"; text: string } | null>(null);
@@ -388,7 +399,7 @@ export default function Home() {
 
   // Audit states
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-  const [auditLogsLoading, setAuditLogsLoading] = useState<boolean>(false);
+  const [auditLogsLoading, setAuditLogsLoading] = useState<boolean>(true);
   const [auditLogsError, setAuditLogsError] = useState<string | null>(null);
   const [auditActionFilter, setAuditActionFilter] = useState<string>("");
   const [auditStatusFilter, setAuditStatusFilter] = useState<string>("");
@@ -402,10 +413,12 @@ export default function Home() {
   const [auditSummaryError, setAuditSummaryError] = useState<string | null>(null);
   const [selectedAuditLog, setSelectedAuditLog] = useState<AuditLog | null>(null);
   const [healthStatus, setHealthStatus] = useState<SystemHealthResponse | null>(null);
+  const [healthLoading, setHealthLoading] = useState(true);
+  const [healthError, setHealthError] = useState<string | null>(null);
 
   // Access Control states (admin only)
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
-  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersLoading, setUsersLoading] = useState(true);
   const [usersError, setUsersError] = useState<string | null>(null);
   const [usersSearchQuery, setUsersSearchQuery] = useState("");
   const [provisionForm, setProvisionForm] = useState({ username: "", password: "", role: "user" });
@@ -415,6 +428,22 @@ export default function Home() {
   const [newPasswordResetValue, setNewPasswordResetValue] = useState("");
   const [resetSuccess, setResetSuccess] = useState<string | null>(null);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [resetInvalid, setResetInvalid] = useState(false);
+  const [resetPending, setResetPending] = useState(false);
+  const resetPendingRef = useRef(false);
+  const resetCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => { if (resetCloseTimer.current) clearTimeout(resetCloseTimer.current); }, []);
+
+  const closePasswordReset = () => {
+    if (resetPendingRef.current) return;
+    if (resetCloseTimer.current) clearTimeout(resetCloseTimer.current);
+    setPasswordResetTarget(null);
+    setNewPasswordResetValue("");
+    setResetSuccess(null);
+    setResetError(null);
+    setResetInvalid(false);
+  };
 
   // Change Password states (force password change flow)
   const [passwordForm, setPasswordForm] = useState({ old_password: "", new_password: "", confirm_password: "" });
@@ -425,8 +454,11 @@ export default function Home() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const followMessages = useRef(true);
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (!followMessages.current) return;
+    const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    messagesEndRef.current?.scrollIntoView({ behavior: reduced ? "auto" : "smooth" });
   };
 
   useEffect(() => {
@@ -435,52 +467,65 @@ export default function Home() {
     }
   }, [messages, activeTab]);
 
+  const documentListRequest = useRef(0);
   // Load document list
-  const loadDocuments = async () => {
+  const loadDocuments = useCallback(async () => {
+    if (!workspaceReady) return;
+    const request = ++documentListRequest.current;
     setDocumentsLoading(true);
     setDocumentsError(null);
     try {
       const docs = await ragApi.listDocuments();
-      setDocuments(docs);
+      if (request === documentListRequest.current) setDocuments(docs);
     } catch (err: any) {
-      setDocumentsError(err.message || "Failed to load knowledge base documents.");
+      if (request === documentListRequest.current) setDocumentsError(err.message || "Failed to load knowledge base documents.");
     } finally {
-      setDocumentsLoading(false);
+      if (request === documentListRequest.current) setDocumentsLoading(false);
     }
-  };
+  }, [workspaceReady]);
+
+  useEffect(() => () => { documentListRequest.current++; }, [workspaceReady, user?.id]);
 
   useEffect(() => {
-    if (activeTab === "rag" || activeTab === "documents" || activeTab === "dashboard") {
+    if (workspaceReady && (activeTab === "rag" || activeTab === "documents" || activeTab === "dashboard")) {
       loadDocuments();
     }
-  }, [activeTab]);
+  }, [activeTab, workspaceReady, user?.id, loadDocuments]);
 
   // Load models metadata
-  const loadModelsData = async () => {
+  const loadModelsData = useCallback(async () => {
+    if (!workspaceReady) return;
     setModelsLoading(true);
     setModelsError(null);
     try {
-      const [registry, current] = await Promise.all([
+      const [registry, current] = await Promise.allSettled([
         modelsApi.listRegistry(),
         modelsApi.getCurrentModel()
       ]);
-      setModelRegistry(registry);
-      setCurrentModel(current);
+      if (registry.status === "fulfilled") setModelRegistry(registry.value);
+      else setModelsError(registry.reason?.message || "Failed to load dynamic models registry.");
+      if (current.status === "fulfilled") setCurrentModel(current.value);
+      else {
+        setCurrentModel(null);
+        const noActiveModel = current.reason?.status === 503 && current.reason?.detail === "No active local model is currently reported by the inference runtime.";
+        if (!noActiveModel && registry.status === "fulfilled") setModelsError(current.reason?.message || "Failed to load active model information.");
+      }
     } catch (err: any) {
       setModelsError(err.message || "Failed to load dynamic models registry.");
     } finally {
       setModelsLoading(false);
     }
-  };
+  }, [workspaceReady]);
 
   useEffect(() => {
-    if (activeTab === "models" || activeTab === "dashboard") {
+    if (workspaceReady && (activeTab === "models" || activeTab === "dashboard")) {
       loadModelsData();
     }
-  }, [activeTab]);
+  }, [activeTab, workspaceReady, user?.id, loadModelsData]);
 
   // Load audit logs
-  const loadAuditLogs = async () => {
+  const loadAuditLogs = useCallback(async () => {
+    if (!workspaceReady || user?.role !== "admin") return;
     setAuditLogsLoading(true);
     setAuditLogsError(null);
     try {
@@ -491,51 +536,63 @@ export default function Home() {
     } finally {
       setAuditLogsLoading(false);
     }
-  };
+  }, [workspaceReady, user?.role]);
 
-  // Load live counts and health checks
+  // Health failures and audit-summary failures are independent.
   const loadAuditSummaryAndHealth = async () => {
+    if (!workspaceReady) return;
+    setHealthLoading(true);
+    setHealthError(null);
+    setHealthStatus(null);
     try {
+      setHealthStatus(await healthApi.getHealth());
+    } catch (err) {
+      setHealthError(err instanceof Error ? err.message : "Unable to load system health.");
+    } finally {
+      setHealthLoading(false);
+    }
+
+    if (user?.role === "admin") {
       setAuditSummaryError(null);
       setAuditSummary(null);
-      const h = await healthApi.getHealth();
-      setHealthStatus(h);
-      
-      if (user?.role === "admin") {
-        const sum = await auditApi.getSummary();
-        setAuditSummary(sum);
+      try {
+        setAuditSummary(await auditApi.getSummary());
+      } catch (err) {
+        setAuditSummaryError(err instanceof Error ? err.message : "Unable to load audit summary.");
       }
-    } catch (err) {
-      setAuditSummaryError(err instanceof Error ? err.message : "Unable to load audit summary.");
     }
   };
 
   useEffect(() => {
-    if (user) {
+    if (workspaceReady) {
       loadAuditSummaryAndHealth();
     }
-  }, [activeTab, user]);
+  }, [activeTab, workspaceReady, user?.id, user?.role]);
 
   useEffect(() => {
-    if (activeTab === "audit") {
+    if (workspaceReady && user?.role === "admin" && (activeTab === "audit" || activeTab === "dashboard")) {
       loadAuditLogs();
     }
-  }, [activeTab]);
+  }, [activeTab, workspaceReady, user?.id, user?.role, loadAuditLogs]);
 
-  // Load users (admin only)
-  const loadUsersList = async () => {
-    if (user?.role !== "admin") return;
+  // Load users on entry, preserving the administrator restriction.
+  const loadUsersList = useCallback(async () => {
+    if (!workspaceReady || user?.role !== "admin") return;
     setUsersLoading(true);
     setUsersError(null);
     try {
       const list = await usersApi.listUsers();
       setUsersList(list);
-    } catch (err: any) {
-      setUsersError(err.message || "Failed to list local user registry.");
+    } catch (err: unknown) {
+      setUsersError(err instanceof Error ? err.message : "Failed to list local user registry.");
     } finally {
       setUsersLoading(false);
     }
-  };
+  }, [workspaceReady, user?.role]);
+
+  useEffect(() => {
+    if (activeTab === "access") void loadUsersList();
+  }, [activeTab, loadUsersList, user?.id]);
 
   // Models switcher trigger
   const handleSelectModel = async (modelId: string) => {
@@ -575,7 +632,7 @@ export default function Home() {
   // Conversation session states
   const [conversations, setConversations] = useState<ConversationSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [conversationsLoading, setConversationsLoading] = useState<boolean>(false);
+  const [conversationsLoading, setConversationsLoading] = useState<boolean>(true);
   const [conversationsError, setConversationsError] = useState<string | null>(null);
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
 
@@ -583,12 +640,21 @@ export default function Home() {
   const [sandboxHistory, setSandboxHistory] = useState<SandboxHistoryItem[]>([]);
   const [knowledgeHistory, setKnowledgeHistory] = useState<KnowledgeHistoryItem[]>([]);
 
-  const loadConversations = async () => {
+  const conversationEpoch = useRef(0);
+  const conversationListRequest = useRef(0);
+  const sendPending = useRef(false);
+  const [conversationDetailLoading, setConversationDetailLoading] = useState(false);
+  const loadConversations = async (restoreSelection = true) => {
+    if (!workspaceReady) return;
+    const request = ++conversationListRequest.current;
+    const epoch = conversationEpoch.current;
     setConversationsLoading(true);
     setConversationsError(null);
     try {
       const list = await chatApi.listConversations();
+      if (request !== conversationListRequest.current) return;
       setConversations(list);
+      if (epoch !== conversationEpoch.current || !restoreSelection) return;
 
       // Auto-restore active session from localStorage if present
       const savedSessionId = typeof window !== "undefined" ? localStorage.getItem("aegis_active_session_id") : null;
@@ -608,13 +674,18 @@ export default function Home() {
         setMessages([]);
       }
     } catch (err: any) {
-      setConversationsError(err.message || "Unable to load conversations.");
+      if (request === conversationListRequest.current) setConversationsError(err.message || "Unable to load conversations.");
     } finally {
-      setConversationsLoading(false);
+      if (request === conversationListRequest.current) setConversationsLoading(false);
     }
   };
 
   const handleSelectConversation = async (sessionId: string) => {
+    const epoch = ++conversationEpoch.current;
+    sendPending.current = false;
+    setChatLoading(false);
+    setConversationDetailLoading(true);
+    setMessages([]);
     setActiveSessionId(sessionId);
     if (typeof window !== "undefined") {
       localStorage.setItem("aegis_active_session_id", sessionId);
@@ -622,6 +693,8 @@ export default function Home() {
     setChatError(null);
     try {
       const conv = await chatApi.getConversation(sessionId);
+      if (epoch !== conversationEpoch.current) return;
+      if (!conv || !Array.isArray(conv.messages)) throw new Error("Conversation details were not returned by the backend.");
       if (conv && conv.messages) {
         setMessages(
           conv.messages.map((m) => {
@@ -639,7 +712,7 @@ export default function Home() {
               role: m.role,
               content: m.content,
               timestamp: new Date(m.timestamp),
-              status: "success",
+              status: m.role === "assistant" && assistantRequestFailed(m) ? "error" : "success",
               sources: m.sources,
               verification: m.verification,
               request_id: m.request_id,
@@ -660,13 +733,21 @@ export default function Home() {
         );
       }
     } catch (err: any) {
-      setChatError(err.message || "Unable to load this conversation.");
+      if (epoch === conversationEpoch.current) setChatError(err.message || "Unable to load this conversation.");
+    } finally {
+      if (epoch === conversationEpoch.current) setConversationDetailLoading(false);
     }
   };
 
   const handleNewConversation = async () => {
+    const epoch = ++conversationEpoch.current;
+    sendPending.current = false;
+    setChatLoading(false);
+    setConversationDetailLoading(false);
+    setMessages([]);
     try {
       const newConv = await chatApi.createConversation();
+      if (epoch !== conversationEpoch.current) return;
       setActiveSessionId(newConv.id);
       if (typeof window !== "undefined") {
         localStorage.setItem("aegis_active_session_id", newConv.id);
@@ -675,7 +756,7 @@ export default function Home() {
       setChatError(null);
       await loadConversations();
     } catch (err: any) {
-      setChatError(err.message || "Failed to start a new conversation session.");
+      if (epoch === conversationEpoch.current) setChatError(err.message || "Failed to start a new conversation session.");
     }
   };
 
@@ -692,7 +773,7 @@ export default function Home() {
       }
       await loadConversations();
     } catch (err: any) {
-      console.error("Failed to delete conversation:", err);
+      setConversationsError(err.message || "Failed to delete conversation.");
     }
   };
 
@@ -701,7 +782,7 @@ export default function Home() {
 
   // Bounded Polling Effect for Active Pending HITL Approvals in Active Conversation
   useEffect(() => {
-    if (!activeSessionId) return;
+    if (!workspaceReady || !activeSessionId) return;
 
     // Find any assistant message that has an approval_id or is waiting for human review
     const waitingMsg = messages.find(
@@ -742,6 +823,7 @@ export default function Home() {
       return;
     }
 
+    const pollingEpoch = conversationEpoch.current;
     let pollCount = 0;
     const maxPolls = 60; // 120 seconds maximum (2s interval)
     let isCancelled = false;
@@ -756,7 +838,7 @@ export default function Home() {
 
       try {
         const execStatusRes = await chatApi.getExecutionStatus(activeSessionId);
-        if (isCancelled || !execStatusRes) return;
+        if (isCancelled || pollingEpoch !== conversationEpoch.current || !execStatusRes) return;
 
         const currentStatus = execStatusRes.approval_status || execStatusRes.execution_status;
         const resolvedApprovalId = execStatusRes.approval_id || approvalId;
@@ -778,7 +860,7 @@ export default function Home() {
         ) {
           // Fetch updated authoritative conversation from backend
           const updatedConv = await chatApi.getConversation(activeSessionId);
-          if (isCancelled) return;
+          if (isCancelled || pollingEpoch !== conversationEpoch.current) return;
 
           if (updatedConv && updatedConv.messages) {
             const freshMessages: Message[] = updatedConv.messages.map((m) => {
@@ -796,7 +878,7 @@ export default function Home() {
                 role: m.role,
                 content: m.content,
                 timestamp: new Date(m.timestamp),
-                status: "success",
+                status: m.role === "assistant" && assistantRequestFailed(m) ? "error" : "success",
                 sources: m.sources,
                 verification: m.verification,
                 request_id: m.request_id,
@@ -844,13 +926,13 @@ export default function Home() {
       isCancelled = true;
       clearInterval(intervalId);
     };
-  }, [activeSessionId, messages]);
+  }, [activeSessionId, messages, workspaceReady, user?.id]);
 
   useEffect(() => {
-    if (activeTab === "chat" || activeTab === "history" || activeTab === "dashboard") {
+    if (workspaceReady && (activeTab === "chat" || activeTab === "history" || activeTab === "dashboard")) {
       loadConversations();
     }
-  }, [activeTab]);
+  }, [activeTab, workspaceReady, user?.id]);
 
   // Prompt Copy / Edit actions
   const handleCopyPrompt = async (messageId: string, content: string) => {
@@ -880,7 +962,9 @@ export default function Home() {
   // Chat message submit (normal or prompt edit) with live execution event streaming
   const handleSendMessage = async (textToSend: string) => {
     const trimmed = textToSend.trim();
-    if (!trimmed || chatLoading) return;
+    if (!trimmed || composingPrompt.current || chatLoading || sendPending.current || conversationDetailLoading) return;
+    sendPending.current = true;
+    const epoch = conversationEpoch.current;
 
     setChatError(null);
     const userMsg: Message = {
@@ -913,6 +997,7 @@ export default function Home() {
     setChatLoading(true);
 
     const onStreamEvent = (evt: ExecutionEvent) => {
+      if (epoch !== conversationEpoch.current) return;
       setLiveExecutionEvents((prev) => [...prev, evt]);
       if (evt.execution_id) {
         setLiveExecutionId(evt.execution_id);
@@ -951,6 +1036,7 @@ export default function Home() {
         try {
           response = await chatApi.editPromptStream(activeSessionId, editTargetId, trimmed, currentModel?.model_id, onStreamEvent);
         } catch {
+          if (epoch !== conversationEpoch.current) return;
           // Fallback to non-streaming edit
           response = await chatApi.editPrompt(activeSessionId, editTargetId, trimmed, currentModel?.model_id);
         }
@@ -958,10 +1044,12 @@ export default function Home() {
         try {
           response = await chatApi.sendMessageStream(trimmed, activeSessionId || undefined, onStreamEvent);
         } catch {
+          if (epoch !== conversationEpoch.current) return;
           // Fallback to non-streaming chat
           response = await chatApi.sendMessage(trimmed, activeSessionId || undefined);
         }
       }
+      if (epoch !== conversationEpoch.current) return;
       if (response.session_id) {
         setActiveSessionId(response.session_id);
         if (typeof window !== "undefined") {
@@ -987,9 +1075,10 @@ export default function Home() {
             ? {
                 ...msg,
                 content: response.answer,
-                status: "success",
+                contentKind: "answer",
+                status: assistantRequestFailed(response) ? "error" : "success",
                 sources: response.sources,
-                verification: response.verification || (isRagUsed ? "GROUNDED" : "UNVERIFIED"),
+                verification: response.verification || "UNVERIFIED",
                 request_id: response.request_id,
                 duration_ms: response.duration_ms,
                 rag_used: isRagUsed,
@@ -1005,23 +1094,25 @@ export default function Home() {
             : msg
         )
       );
-      await loadConversations();
+      await loadConversations(false);
     } catch (err: any) {
+      if (epoch !== conversationEpoch.current) return;
       setMessages((prev) => 
         prev.map((msg) => 
           msg.id === assistantMsgId 
             ? {
                 ...msg,
                 content: err.message || "Failed to generate local AI reasoning response.",
+                contentKind: "diagnostic",
                 status: "error",
                 error_detail: err.detail || err.message
               }
             : msg
         )
       );
-      setChatError(err.message || "Sovereign node execution faulted.");
+      // The failed message is the primary error presentation; keep workspace errors separate.
     } finally {
-      setChatLoading(false);
+      if (epoch === conversationEpoch.current) { sendPending.current = false; setChatLoading(false); }
     }
   };
 
@@ -1039,6 +1130,7 @@ export default function Home() {
     setUploading(true);
     setUploadSuccess(null);
     setUploadError(null);
+    setLastUploadDoc(null);
     setUploadFailedStage(null);
     setUploadProgressStage("DOCUMENT UPLOAD");
 
@@ -1048,11 +1140,18 @@ export default function Home() {
       
       setUploadProgressStage("EMBEDDING");
       const doc = await ragApi.ingestDocument(selectedFile, visibility);
+      setLastUploadDoc(doc);
       
       setUploadProgressStage("CHROMADB COMMIT");
       await new Promise(r => setTimeout(r, 150));
       
-      setUploadSuccess(`Ingested and indexed '${selectedFile.name}' successfully into local ChromaDB with ${visibility} visibility.`);
+      if (doc.is_duplicate) {
+        setUploadSuccess("Existing document version detected.");
+      } else if (doc.version && doc.version > 1) {
+        setUploadSuccess(`Updated document version detected (v${doc.version}).`);
+      } else {
+        setUploadSuccess(`Ingested and indexed '${selectedFile.name}' successfully into local ChromaDB with ${visibility} visibility.`);
+      }
       setSelectedFile(null);
       loadDocuments();
     } catch (err: any) {
@@ -1064,10 +1163,24 @@ export default function Home() {
     }
   };
 
+  const ragRequest = useRef(0);
+  const ragRequestPending = useRef(false);
+  const invalidateRag = useCallback(() => { ragRequest.current++; }, []);
+  useEffect(() => {
+    ragRequest.current++;
+    ragRequestPending.current = false;
+    setRagQueryLoading(false);
+    setRagQueryResponse(null);
+    setRagQueryError(null);
+    return invalidateRag;
+  }, [ragSelectedDocId, invalidateRag]);
+
   const handleExecuteRagQuery = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const queryText = ragQueryText.trim();
-    if (!queryText || ragQueryLoading) return;
+    if (!queryText || ragQueryLoading || ragRequestPending.current) return;
+    ragRequestPending.current = true;
+    const request = ++ragRequest.current;
     setRagQueryLoading(true);
     setRagQueryError(null);
     setRagQueryResponse(null);
@@ -1078,7 +1191,7 @@ export default function Home() {
     if (intent.isGeneration) {
       if (intent.error) {
         setRagQueryError(intent.error);
-        setRagQueryLoading(false);
+        if (request === ragRequest.current) { ragRequestPending.current = false; setRagQueryLoading(false); }
         return;
       }
 
@@ -1091,6 +1204,7 @@ export default function Home() {
           session_id: activeSessionId || undefined,
         });
 
+        if (request !== ragRequest.current) return;
         const genResult: KnowledgeBaseGenerationResult = {
           isGenerationResult: true,
           generatedDocument: genDoc,
@@ -1112,10 +1226,11 @@ export default function Home() {
         // Refresh documents list to sync newly generated report
         loadDocuments();
       } catch (err: any) {
+        if (request !== ragRequest.current) return;
         const safeError = err.detail?.message || err.detail || err.message || "Failed generating intelligence report.";
         setRagQueryError(typeof safeError === "string" ? safeError : JSON.stringify(safeError));
       } finally {
-        setRagQueryLoading(false);
+        if (request === ragRequest.current) { ragRequestPending.current = false; setRagQueryLoading(false); }
       }
       return;
     }
@@ -1128,6 +1243,7 @@ export default function Home() {
         activeSessionId || undefined,
         ragTopK
       );
+      if (request !== ragRequest.current) return;
       setRagQueryResponse(res);
       setKnowledgeHistory((prev) => [
         {
@@ -1139,10 +1255,11 @@ export default function Home() {
         ...prev.slice(0, 19),
       ]);
     } catch (err: any) {
+      if (request !== ragRequest.current) return;
       const safeError = err.detail?.message || err.detail || err.message || "Failed executing document analysis search.";
       setRagQueryError(typeof safeError === "string" ? safeError : JSON.stringify(safeError));
     } finally {
-      setRagQueryLoading(false);
+      if (request === ragRequest.current) { ragRequestPending.current = false; setRagQueryLoading(false); }
     }
   };
 
@@ -1250,19 +1367,27 @@ export default function Home() {
 
   const handleResetUserPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    setResetSuccess(null);
+    if (resetPendingRef.current || resetSuccess || !passwordResetTarget) return;
     setResetError(null);
-    if (!passwordResetTarget || !newPasswordResetValue) return;
+    setResetInvalid(false);
+    if (!newPasswordResetValue) {
+      setResetInvalid(true);
+      setResetError("Enter a new password.");
+      return;
+    }
+    resetPendingRef.current = true;
+    setResetPending(true);
     try {
       await usersApi.resetPassword(passwordResetTarget.username, newPasswordResetValue);
       setResetSuccess(`Successfully reset password for user '${passwordResetTarget.username}'.`);
       setNewPasswordResetValue("");
-      setTimeout(() => {
-        setPasswordResetTarget(null);
-        setResetSuccess(null);
-      }, 2000);
+      resetCloseTimer.current = setTimeout(closePasswordReset, 2000);
     } catch (err: any) {
+      setResetInvalid(err.status === 400 || err.status === 422);
       setResetError(err.message || "Password reset failed.");
+    } finally {
+      resetPendingRef.current = false;
+      setResetPending(false);
     }
   };
 
@@ -1317,8 +1442,17 @@ export default function Home() {
             activeModelName={activeModelName}
             documentCount={documents.length}
             documentsLoading={documentsLoading}
+            documentsError={documentsError}
             conversationCount={conversations.length}
             conversationsLoading={conversationsLoading}
+            conversationsError={conversationsError}
+            modelsLoading={modelsLoading}
+            modelsError={modelsError}
+            health={healthStatus}
+            healthLoading={healthLoading}
+            healthError={healthError}
+            activityLoading={auditLogsLoading}
+            activityError={auditLogsError}
             recentLogs={recentLogs}
             latestMessage={messages.length ? { content: messages[messages.length - 1].content, sourceCount: messages[messages.length - 1].sources?.length } : undefined}
             onNavigate={setActiveTab}
@@ -1334,7 +1468,7 @@ export default function Home() {
         return (
           <div className="aegis-operational-view aegis-assistant-view space-y-6 font-sans max-w-[1600px] mx-auto pb-6">
             {/* Assistant identity and only the two persistent deployment signals. */}
-            <div className="bg-[#0d1322]/90 border border-slate-800/80 rounded-xl p-5 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="p-2 sm:px-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1.5">
                 <div className="flex items-center space-x-3">
                   <div className="h-10 w-10 rounded-xl bg-blue-500/10 border border-blue-500/25 flex items-center justify-center text-blue-400 shrink-0 shadow-lg shadow-blue-500/5">
@@ -1345,20 +1479,20 @@ export default function Home() {
                       AI Assistant
                     </h1>
                     <p className="aegis-secondary-copy mt-0.5">
-                      Secure local reasoning and grounded organizational knowledge access.
+                      Work with the configured inference runtime and authorized organizational knowledge.
                     </p>
                   </div>
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="px-2.5 py-1 bg-blue-500/10 border border-blue-500/25 text-blue-300 rounded-md text-[11px] font-semibold flex items-center space-x-1.5">
+                <span className="px-2.5 py-1 bg-blue-500/10 border border-blue-500/25 text-blue-300 rounded-md text-xs font-semibold flex items-center space-x-1.5">
                   <span className="h-2 w-2 rounded-full bg-blue-400" />
-                  <span>LOCAL</span>
+                  <span>Inference locality not reported</span>
                 </span>
-                <span className="px-2.5 py-1 bg-indigo-500/10 border border-indigo-500/25 text-indigo-300 rounded-md text-[11px] font-semibold flex items-center space-x-1.5">
+                <span className="px-2.5 py-1 bg-indigo-500/10 border border-indigo-500/25 text-indigo-300 rounded-md text-xs font-semibold flex items-center space-x-1.5">
                   <span className="h-2 w-2 rounded-full bg-indigo-400" />
-                  <span>AIR-GAPPED</span>
+                  <span>DEPLOYMENT CONFIGURATION</span>
                 </span>
               </div>
             </div>
@@ -1388,21 +1522,21 @@ export default function Home() {
                 }}
                 onDeleteConversation={handleDeleteConversation}
                 onRetry={loadConversations}
-                searchQuery={docSearchQuery}
-                setSearchQuery={setDocSearchQuery}
+                searchQuery={conversationSearchQuery}
+                setSearchQuery={setConversationSearchQuery}
               />
             </Drawer>
 
             {/* Conversation is primary; history is available through the drawer above. */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:h-[calc(100vh-12.5rem)] lg:min-h-[600px]">
+            <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_280px] gap-6 items-start">
 
               {/* Conversation workspace */}
-              <div className="lg:col-span-10 bg-[#0d1322]/90 border border-slate-800/80 rounded-xl flex flex-col overflow-hidden min-h-[600px]">
+              <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-xl flex flex-col overflow-hidden min-w-0">
                 {/* Active Session Sub-Header Bar */}
-                <div className="px-6 py-3.5 border-b border-slate-800/80 bg-[#090e1a]/90 flex items-center justify-between shrink-0">
-                  <div className="flex items-center space-x-2.5 truncate">
+                <div className="aegis-assistant-session-header px-6 py-3.5 border-b border-slate-800/80 bg-[#090e1a]/90 flex items-center justify-between shrink-0">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <Bot className="h-4.5 w-4.5 text-blue-400 shrink-0" />
-                    <span className="text-xs font-bold text-slate-100 truncate">
+                    <span className="text-sm font-semibold text-slate-100 break-words">
                       {activeSession?.title || "New conversation"}
                     </span>
                   </div>
@@ -1418,16 +1552,18 @@ export default function Home() {
                       <History className="h-3.5 w-3.5" />
                       <span>History</span>
                     </button>
-                    <span className="text-[11px] text-slate-400 truncate max-w-[170px]" title={activeModelDisplay}>
+                    <span className="text-xs text-slate-400 max-w-[240px] break-all" title={activeModelDisplay}>
                       {activeModelDisplay}
                     </span>
                   </div>
                 </div>
 
+                {chatError && <div role="alert" className="text-sm text-rose-300 px-4">{chatError}</div>}
+                {conversationDetailLoading && <div role="status" aria-live="polite" className="px-4 py-2">Loading conversation details…</div>}
                 {/* Message Stream Area */}
-                <div className="flex-1 overflow-y-auto p-6 space-y-6">
+                <div onScroll={(event) => { const area = event.currentTarget; followMessages.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80; }} className="flex-1 overflow-y-auto p-4 sm:p-8 space-y-8" style={{ maxHeight: "75dvh", scrollbarGutter: "stable" }}>
                   {messages.length === 0 ? (
-                    <div className="h-full min-h-[350px] flex flex-col items-center justify-center text-center max-w-xl mx-auto space-y-6 py-6 font-sans">
+                    <div className="h-full flex flex-col items-center justify-center text-center max-w-2xl mx-auto space-y-6 py-12 font-sans">
                       <div className="h-12 w-12 rounded-xl bg-blue-500/10 border border-blue-500/25 flex items-center justify-center text-blue-400 mx-auto shadow-lg shadow-blue-500/5">
                         <ShieldCheck className="h-6 w-6" />
                       </div>
@@ -1436,17 +1572,17 @@ export default function Home() {
                         <h3 className="text-lg font-bold text-slate-100">
                           AEGIS AI Assistant
                         </h3>
-                        <p className="text-xs text-slate-400 leading-relaxed max-w-md">
-                          Ask questions about authorized organizational knowledge. Inference is executed strictly on-premise inside the local sovereign workstation node.
+                        <p className="text-base text-slate-400 leading-relaxed max-w-lg">
+                          Ask questions about authorized organizational knowledge. Inference uses the configured runtime.
                         </p>
                       </div>
 
                       {/* Suggested Query Chips */}
                       <div className="space-y-2.5 w-full pt-4 border-t border-slate-800/80">
-                        <span className="text-[11px] font-semibold text-slate-400 block text-center uppercase tracking-wider">
+                        <span className="text-xs font-semibold text-slate-400 block text-center uppercase tracking-wider">
                           Suggested Organizational Queries
                         </span>
-                        <div className="flex flex-wrap items-center justify-center gap-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           {[
                             "What protective equipment must manufacturing employees wear?",
                             "What is our emergency shutdown procedure?",
@@ -1456,7 +1592,7 @@ export default function Home() {
                               key={i}
                               type="button"
                               onClick={() => setInputMessage(promptText)}
-                              className="px-3.5 py-2 bg-slate-900/60 border border-slate-800 hover:border-blue-500/40 rounded-lg text-xs text-slate-300 hover:text-slate-100 transition-all text-left font-sans cursor-pointer"
+                              className="p-4 bg-[var(--element-bg)] border border-[var(--card-border)] hover:border-blue-500/40 rounded-lg text-sm text-slate-300 hover:text-slate-100 transition-all text-left font-sans cursor-pointer"
                             >
                               "{promptText}"
                             </button>
@@ -1471,12 +1607,12 @@ export default function Home() {
 
                         return (
                           <div key={msg.id} className={`flex flex-col space-y-1.5 ${isUser ? "items-end" : "items-start"}`}>
-                            <div className="flex items-center space-x-2 text-[11px] font-semibold text-slate-400 px-1">
+                            <div className="flex items-center space-x-2 text-xs font-semibold text-slate-400 px-1">
                               <span className={isUser ? "text-blue-400 font-bold" : "text-emerald-400 font-bold"}>
                                 {isUser ? "YOU" : "AEGIS"}
                               </span>
                               <span>•</span>
-                              <span className="font-mono text-[10px] text-slate-500">{msg.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                              <span className="font-mono text-xs text-slate-500">{msg.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                             </div>
 
                             <div className={`max-w-[92%] sm:max-w-[88%] ${
@@ -1493,24 +1629,29 @@ export default function Home() {
                                   modelId={currentModel?.model_id}
                                 />
                               ) : msg.status === "error" ? (
-                                <div className="space-y-2 text-xs text-rose-300 font-sans">
+                                <div role="alert" className="space-y-2 text-xs text-rose-300 font-sans">
                                   <div className="flex items-center space-x-2 font-bold text-rose-400">
                                     <AlertCircle className="h-4.5 w-4.5 shrink-0" />
-                                    <span>Unable to complete this request.</span>
+                                    <span>{(msg.metadata?.agent_state === "PARTIAL" || msg.plan?.status === "PARTIAL") && msg.content?.trim() && msg.contentKind !== "diagnostic" && msg.content !== msg.error_detail ? "Unable to complete this request — partial answer returned." : "Unable to complete this request."}</span>
                                   </div>
-                                  <p className="text-slate-300 leading-relaxed">{msg.content}</p>
+                                  {msg.content?.trim() && (msg.contentKind === "diagnostic" || msg.content === msg.error_detail || !(msg.contentKind === "answer" || msg.metadata?.agent_state === "PARTIAL" || msg.plan?.status === "PARTIAL")
+                                    ? <p className="text-slate-300 leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                                    : <div className="aegis-assistant-answer" style={{ fontSize: "var(--font-size-body)", lineHeight: 1.8 }}><SafeMarkdown content={msg.content} /></div>)}
+                                  {msg.error_detail && msg.error_detail !== msg.content && <details className="aegis-assistant-details"><summary>Request diagnostics</summary><p className="whitespace-pre-wrap">{msg.error_detail}</p></details>}
+                                  {msg.execution_events?.length || msg.plan ? <LiveExecutionPanel status="error" executionId={msg.execution_id} executionEvents={msg.execution_events} plan={msg.plan} durationMs={msg.duration_ms} defaultExpanded={false} /> : null}
+                                  {Boolean(msg.sources?.length) && <details className="aegis-assistant-sources aegis-assistant-details"><summary>Returned sources (support not established)</summary><div className="space-y-3 pt-3">{msg.sources?.map((source, index) => <section key={index} className="space-y-1"><div className="flex gap-2"><span>{source.filename}</span>{Number.isFinite(source.page_number) && <span>Page {source.page_number}</span>}</div>{source.text && <p className="whitespace-pre-wrap">{source.text}</p>}</section>)}</div></details>}
                                 </div>
                               ) : (
                                 <>
                                   {/* Answer status is concise; routing detail stays below the answer. */}
                                   {!isUser && (
                                     <div className="aegis-assistant-response-status">
-                                      <CheckCircle2 className={`h-3.5 w-3.5 shrink-0 ${msg.rag_used ? "text-emerald-400" : "text-slate-400"}`} />
-                                      <span>{msg.rag_used ? "Grounded in authorized documents" : "General reasoning"}</span>
+                                      {msg.metadata?.evidence_state === "EVIDENCE_CONFLICTING" ? <AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-amber-400" /> : <FileText aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-slate-400" />}
+                                      <span>{msg.metadata?.is_waiting_for_human || msg.metadata?.agent_state === "WAITING_FOR_HUMAN" ? "Awaiting human review — execution not completed" : msg.metadata?.evidence_state === "EVIDENCE_CONFLICTING" ? "Conflicting evidence — review limitations" : msg.metadata?.knowledge_basis === "visual_inference" ? "Visual inference — support not established" : msg.metadata?.knowledge_basis === "general_knowledge" ? "General knowledge" : msg.rag_used ? "Retrieved sources — inspect evidence support" : "Evidence support not reported"}</span>
                                     </div>
                                   )}
 
-                                  <div className="aegis-assistant-answer">
+                                  <div className="aegis-assistant-answer" style={{ fontSize: "var(--font-size-body)", lineHeight: 1.8 }}>
                                     {isUser ? msg.content : <SafeMarkdown content={msg.content} />}
                                   </div>
 
@@ -1530,7 +1671,7 @@ export default function Home() {
 
                                   {/* User Prompt Actions: Edit & Copy */}
                                   {isUser && (
-                                    <div className="flex items-center justify-end space-x-2 pt-2 border-t border-blue-400/15 text-[11px] font-sans mt-2">
+                                    <div className="flex items-center justify-end space-x-2 pt-2 border-t border-blue-400/15 text-xs font-sans mt-2">
                                       <button
                                         type="button"
                                         onClick={() => handleStartEditPrompt(msg.id, msg.content)}
@@ -1576,7 +1717,7 @@ export default function Home() {
                                           {/* Generated Code Section */}
                                           {sb.code && (
                                             <div className="space-y-1.5">
-                                              <div className="flex items-center justify-between text-[11px] font-mono font-bold text-slate-400 uppercase tracking-wider">
+                                              <div className="flex items-center justify-between text-xs font-mono font-bold text-slate-400 uppercase tracking-wider">
                                                 <span className="flex items-center space-x-1">
                                                   <Code className="h-3.5 w-3.5 text-blue-400" />
                                                   <span>GENERATED PYTHON CODE</span>
@@ -1587,7 +1728,7 @@ export default function Home() {
                                                     setSandboxCode(sb.code);
                                                     setActiveTab("sandbox");
                                                   }}
-                                                  className="text-[11px] text-blue-400 hover:text-blue-300 flex items-center space-x-1 cursor-pointer bg-blue-500/10 hover:bg-blue-500/20 px-2 py-0.5 rounded transition-all font-sans"
+                                                  className="text-xs text-blue-400 hover:text-blue-300 flex items-center space-x-1 cursor-pointer bg-blue-500/10 hover:bg-blue-500/20 px-2 py-0.5 rounded transition-all font-sans"
                                                 >
                                                   <Play className="h-3 w-3" />
                                                   <span>Open in Sandbox</span>
@@ -1608,26 +1749,26 @@ export default function Home() {
                                             <div className="flex items-center justify-between border-b border-white/10 pb-2">
                                               <div className="flex items-center space-x-2">
                                                 <Terminal className={`h-4 w-4 ${isSuccess ? "text-emerald-400" : "text-red-400"}`} />
-                                                <span className="font-bold text-[11px] uppercase tracking-wide text-slate-200">
+                                                <span className="font-bold text-xs uppercase tracking-wide text-slate-200">
                                                   SANDBOX EXECUTION
                                                 </span>
                                                 {sb.filename && (
-                                                  <span className="px-2 py-0.5 rounded bg-blue-950/60 text-blue-300 text-[10px] font-mono border border-blue-800/60">
+                                                  <span className="px-2 py-0.5 rounded bg-blue-950/60 text-blue-300 text-xs font-mono border border-blue-800/60">
                                                     File: {sb.filename}
                                                   </span>
                                                 )}
                                               </div>
                                               <div className="flex items-center space-x-2">
-                                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                                <span className={`px-2 py-0.5 rounded text-xs font-bold uppercase ${
                                                   isSuccess ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40" : "bg-red-500/20 text-red-300 border border-red-500/40"
                                                 }`}>
                                                   {sb.status || (isSuccess ? "SUCCESS" : "FAILED")}
                                                 </span>
-                                                <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold">
+                                                <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-xs font-bold">
                                                   Exit code: {sb.exit_code}
                                                 </span>
                                                 {sb.duration_ms !== undefined && (
-                                                  <span className="text-[10px] text-slate-400">
+                                                  <span className="text-xs text-slate-400">
                                                     Duration: {sb.duration_ms} ms
                                                   </span>
                                                 )}
@@ -1637,7 +1778,7 @@ export default function Home() {
                                             {/* STDOUT */}
                                             {sb.stdout && sb.stdout.trim() && (
                                               <div className="space-y-1">
-                                                <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
+                                                <span className="text-xs text-slate-400 font-bold uppercase tracking-wider block">
                                                   STDOUT:
                                                 </span>
                                                 <pre className="p-2.5 bg-black/60 rounded-lg text-slate-100 text-xs font-mono overflow-x-auto whitespace-pre leading-relaxed border border-white/5">
@@ -1649,7 +1790,7 @@ export default function Home() {
                                             {/* STDERR / ERROR */}
                                             {(sb.stderr || sb.error) && (
                                               <div className="space-y-1">
-                                                <span className="text-[10px] text-red-400 font-bold uppercase tracking-wider block">
+                                                <span className="text-xs text-red-400 font-bold uppercase tracking-wider block">
                                                   STDERR / ERROR:
                                                 </span>
                                                 <pre className="p-2.5 bg-red-950/40 rounded-lg text-red-300 text-xs font-mono overflow-x-auto whitespace-pre leading-relaxed border border-red-900/50">
@@ -1661,7 +1802,7 @@ export default function Home() {
                                             {/* Generated Artifacts */}
                                             {artifacts.length > 0 && (
                                               <div className="space-y-1.5 pt-1 border-t border-white/10">
-                                                <span className="text-[10px] text-indigo-300 font-bold uppercase tracking-wider block">
+                                                <span className="text-xs text-indigo-300 font-bold uppercase tracking-wider block">
                                                   GENERATED ARTIFACTS ({artifacts.length}):
                                                 </span>
                                                 <div className="space-y-1">
@@ -1675,13 +1816,13 @@ export default function Home() {
                                                         <div className="flex items-center space-x-2 truncate">
                                                           <FileText className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
                                                           <span className="text-slate-200 text-xs truncate">{art.filename}</span>
-                                                          <span className="text-[10px] text-slate-400">({Math.round((art.file_size || 0) / 1024 * 10) / 10} KB)</span>
+                                                          <span className="text-xs text-slate-400">({Math.round((art.file_size || 0) / 1024 * 10) / 10} KB)</span>
                                                         </div>
                                                         <button
                                                           type="button"
                                                           disabled={isDownloading}
                                                           onClick={() => handleDownloadArtifact(art)}
-                                                          className="px-2 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-[10px] font-bold flex items-center space-x-1 shrink-0 cursor-pointer disabled:opacity-70 font-sans"
+                                                          className="px-2 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded text-xs font-bold flex items-center space-x-1 shrink-0 cursor-pointer disabled:opacity-70 font-sans"
                                                         >
                                                           {isDownloading ? (
                                                             <>
@@ -1715,12 +1856,12 @@ export default function Home() {
 
                                   {/* Clean Sources List */}
                                   {!isUser && msg.sources && msg.sources.length > 0 && (
-                                    <div className="border-t border-slate-800/80 pt-3 space-y-2 text-xs">
-                                      <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                                    <div className="aegis-assistant-sources border-t border-slate-800/80 pt-3 space-y-2 text-xs">
+                                      <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">
                                         Sources
                                       </div>
                                       <div className="space-y-1">
-                                        {Array.from(new Map(msg.sources.map((source) => [`${source.filename}-${source.page_number}`, source])).values()).map((source, idx) => (
+                                        {msg.sources.map((source, idx) => (
                                           <div key={idx} className="flex items-center space-x-2 text-slate-300 text-xs">
                                             <span className="text-blue-400">•</span>
                                             <span>{source.filename}</span>
@@ -1731,18 +1872,18 @@ export default function Home() {
 
                                       {/* Collapsible Evidence Passages */}
                                       <details className="pt-2 text-xs cursor-pointer">
-                                        <summary className="text-[11px] font-mono text-slate-500 hover:text-slate-300 select-none">
+                                        <summary className="text-xs font-mono text-slate-500 hover:text-slate-300 select-none">
                                           ▸ View evidence passages ({msg.sources.length})
                                         </summary>
                                         <div className="space-y-2 pt-2">
                                           {msg.sources.map((src, idx) => (
                                             <div key={idx} className="p-3 bg-[#080d1a] border border-slate-800/80 rounded-lg space-y-1 text-xs">
-                                              <div className="flex items-center justify-between text-[11px] font-semibold text-blue-300 border-b border-slate-800/80 pb-1">
+                                              <div className="flex items-center justify-between text-xs font-semibold text-blue-300 border-b border-slate-800/80 pb-1">
                                                 <span>{src.filename}</span>
-                                                {Number.isFinite(src.page_number) && <span className="text-slate-400 font-mono text-[10px]">Page {src.page_number}</span>}
+                                                {Number.isFinite(src.page_number) && <span className="text-slate-400 font-mono text-xs">Page {src.page_number}</span>}
                                               </div>
                                               {src.text && (
-                                                <p className="text-slate-300 text-[11px] italic leading-relaxed pt-1 whitespace-pre-wrap">
+                                                <p className="text-slate-300 text-xs italic leading-relaxed pt-1 whitespace-pre-wrap">
                                                   "{src.text}"
                                                 </p>
                                               )}
@@ -1759,12 +1900,10 @@ export default function Home() {
                                        const matchedId = msg.metadata?.approval_id || (typeof msg.content === "string" ? msg.content.match(/appr_[a-zA-Z0-9_-]+/)?.[0] : null);
                                        const msgIdx = messages.indexOf(msg);
                                        const subsequentMessages = msgIdx >= 0 ? messages.slice(msgIdx + 1) : [];
-                                       const subsequentAssistant = subsequentMessages.find((m) => m.role === "assistant");
+                                       const subsequentAssistant = subsequentMessages.find((m) => m.role === "assistant" && matchedId && m.metadata?.approval_id === matchedId);
                                        
                                        const isSubsequentCompleted = Boolean(subsequentAssistant && (
-                                         subsequentAssistant.metadata?.agent_state === "COMPLETED" ||
-                                         subsequentAssistant.verification === "PASS" ||
-                                         subsequentAssistant.metadata?.artifact
+                                         subsequentAssistant.metadata?.agent_state === "COMPLETED"
                                        ));
                                        const isSubsequentRejected = Boolean(subsequentAssistant && (
                                          subsequentAssistant.metadata?.agent_state === "REJECTED" ||
@@ -1781,14 +1920,14 @@ export default function Home() {
                                        const renderWorkflowLifecycle = (stage: "WAITING_FOR_HUMAN" | "RESUMING" | "COMPLETED" | "REJECTED" | "MODIFIED") => {
                                          const steps = [
                                            { label: "AI Task", status: "completed" },
-                                           { label: "Analyzing Evidence", status: "completed" },
-                                           { label: "Draft Prepared", status: "completed" },
+                                           { label: "Review Requested", status: "completed" },
+                                           { label: "Human Decision Required", status: "completed" },
                                            {
                                              label: "Human Review",
                                              status: stage === "WAITING_FOR_HUMAN" ? "active_amber" : stage === "REJECTED" ? "rejected" : "completed",
                                            },
                                            {
-                                             label: stage === "REJECTED" ? "Stopped" : stage === "MODIFIED" ? "Modified" : "Admin Approved",
+                                             label: stage === "REJECTED" ? "Stopped" : stage === "MODIFIED" ? "Modified" : "Review Decision",
                                              status: stage === "WAITING_FOR_HUMAN" ? "pending" : stage === "REJECTED" ? "rejected" : "completed",
                                            },
                                            {
@@ -1796,22 +1935,22 @@ export default function Home() {
                                              status: stage === "RESUMING" ? "active_blue" : stage === "COMPLETED" ? "completed" : "pending",
                                            },
                                            {
-                                             label: "Artifact Generated",
+                                             label: "Execution Reported Complete",
                                              status: stage === "COMPLETED" ? "completed" : stage === "RESUMING" ? "active_blue" : "pending",
                                            },
                                            {
-                                             label: "Artifact Verified",
+                                             label: "Review Outcome Recorded",
                                              status: stage === "COMPLETED" ? "completed" : "pending",
                                            },
                                            {
-                                             label: "Ready for Download",
+                                             label: "Inspect Returned Artifacts",
                                              status: stage === "COMPLETED" ? "completed" : "pending",
                                            },
                                          ];
 
                                          return (
                                            <div className="pt-2 border-t border-white/[0.08] overflow-x-auto pb-1">
-                                             <div className="flex items-center min-w-max space-x-1 sm:space-x-1.5 text-[10px] font-mono">
+                                             <div className="flex items-center min-w-max space-x-1 sm:space-x-1.5 text-xs font-mono">
                                                {steps.map((st, i) => (
                                                  <React.Fragment key={i}>
                                                    <div
@@ -1841,7 +1980,7 @@ export default function Home() {
                                                      <span>{st.label}</span>
                                                    </div>
                                                    {i < steps.length - 1 && (
-                                                     <span className={`text-[10px] ${st.status === "completed" ? "text-emerald-500/60" : "text-slate-700"}`}>
+                                                     <span className={`text-xs ${st.status === "completed" ? "text-emerald-500/60" : "text-slate-700"}`}>
                                                        →
                                                      </span>
                                                    )}
@@ -1865,18 +2004,18 @@ export default function Home() {
                                                  <div>
                                                    <div className="font-bold text-rose-200 uppercase tracking-wider text-xs flex items-center space-x-2">
                                                      <span>Approval Rejected — Execution Halted</span>
-                                                     <span className="text-[10px] font-mono px-2 py-0.5 bg-rose-950/80 border border-rose-500/40 text-rose-300 rounded font-bold">
+                                                     <span className="text-xs font-mono px-2 py-0.5 bg-rose-950/80 border border-rose-500/40 text-rose-300 rounded font-bold">
                                                        REJECTED
                                                      </span>
                                                    </div>
-                                                   <p className="text-[11px] text-rose-300/80 mt-0.5">
-                                                     Workflow was denied by reviewer. No final deliverable was published.
+                                                   <p className="text-xs text-rose-300/80 mt-0.5">
+                                                     The backend reports this review was rejected.
                                                    </p>
                                                  </div>
                                                </div>
                                              </div>
                                              <p className="text-xs text-slate-300 leading-relaxed font-sans">
-                                               The reviewer declined authorization for this consequential task. Execution stopped immediately with 0 artifacts generated.
+                                               The review was rejected. No artifact or execution outcome is inferred from that decision alone.
                                              </p>
                                              {renderWorkflowLifecycle("REJECTED")}
                                            </div>
@@ -1894,18 +2033,18 @@ export default function Home() {
                                                  <div>
                                                    <div className="font-bold text-purple-200 uppercase tracking-wider text-xs flex items-center space-x-2">
                                                      <span>Human Modification Requested</span>
-                                                     <span className="text-[10px] font-mono px-2 py-0.5 bg-purple-950/80 border border-purple-500/40 text-purple-300 rounded font-bold">
+                                                     <span className="text-xs font-mono px-2 py-0.5 bg-purple-950/80 border border-purple-500/40 text-purple-300 rounded font-bold">
                                                        MODIFIED
                                                      </span>
                                                    </div>
-                                                   <p className="text-[11px] text-purple-300/80 mt-0.5">
-                                                     Reviewer requested changes. AEGIS is replanning the workflow using reviewer constraints.
+                                                   <p className="text-xs text-purple-300/80 mt-0.5">
+                                                     The backend reports reviewer modifications. Execution progress is reported separately.
                                                    </p>
                                                  </div>
                                                </div>
                                              </div>
                                              <p className="text-xs text-slate-300 leading-relaxed font-sans">
-                                               Reviewer feedback has been integrated into the execution context: MODIFIED → REPLANNING → RE-EXECUTING → VERIFYING → COMPLETED.
+                                               Inspect the revised request and subsequent backend execution outcome. Modifications do not establish completion or verification.
                                              </p>
                                              {renderWorkflowLifecycle("MODIFIED")}
                                            </div>
@@ -1922,19 +2061,19 @@ export default function Home() {
                                                  </div>
                                                  <div>
                                                    <div className="font-bold text-blue-200 uppercase tracking-wider text-xs flex items-center space-x-2">
-                                                     <span>Approval Granted — AEGIS Resuming Execution</span>
-                                                     <span className="text-[10px] font-mono px-2 py-0.5 bg-blue-950/80 border border-blue-500/40 text-blue-300 rounded font-bold">
+                                                     <span>Approval Recorded — Awaiting Execution Outcome</span>
+                                                     <span className="text-xs font-mono px-2 py-0.5 bg-blue-950/80 border border-blue-500/40 text-blue-300 rounded font-bold">
                                                        RESUMING
                                                      </span>
                                                    </div>
-                                                   <p className="text-[11px] text-blue-300/80 mt-0.5">
-                                                     Reviewer authorization confirmed. Sovereign node is compiling deliverable and verifying on disk...
+                                                   <p className="text-xs text-blue-300/80 mt-0.5">
+                                                     The backend reports approval. Compilation and artifact verification have not been established by this status.
                                                    </p>
                                                  </div>
                                                </div>
                                              </div>
                                              <p className="text-xs text-slate-300 leading-relaxed font-sans">
-                                               AEGIS is continuing from the paused step: synthesizing final report content, compiling the document, and verifying on disk.
+                                               Inspect the subsequent backend response for execution status and any returned artifact metadata.
                                              </p>
                                              {renderWorkflowLifecycle("RESUMING")}
                                            </div>
@@ -1951,11 +2090,11 @@ export default function Home() {
                                                <div>
                                                  <div className="font-bold text-amber-200 uppercase tracking-wider text-xs flex items-center space-x-2">
                                                    <span>Human Approval Required</span>
-                                                   <span className="text-[10px] font-mono px-2 py-0.5 bg-amber-950/80 border border-amber-500/40 text-amber-300 rounded font-bold">
+                                                   <span className="text-xs font-mono px-2 py-0.5 bg-amber-950/80 border border-amber-500/40 text-amber-300 rounded font-bold">
                                                      WAITING FOR HUMAN
                                                    </span>
                                                  </div>
-                                                 <p className="text-[11px] text-amber-300/80 mt-0.5">
+                                                 <p className="text-xs text-amber-300/80 mt-0.5">
                                                    AEGIS has reached a consequential workflow boundary.
                                                  </p>
                                                </div>
@@ -1974,7 +2113,7 @@ export default function Home() {
                                                  <ChevronRight className="h-3.5 w-3.5" />
                                                </button>
                                              ) : (
-                                               <span className="px-3 py-1.5 rounded-lg bg-amber-950/60 border border-amber-500/30 text-amber-300 text-[11px] font-mono flex items-center space-x-1.5">
+                                               <span className="px-3 py-1.5 rounded-lg bg-amber-950/60 border border-amber-500/30 text-amber-300 text-xs font-mono flex items-center space-x-1.5">
                                                  <Clock className="h-3.5 w-3.5 text-amber-400" />
                                                  <span>Awaiting Department Reviewer</span>
                                                </span>
@@ -1982,35 +2121,35 @@ export default function Home() {
                                            </div>
 
                                            <p className="text-xs text-slate-300 leading-relaxed font-sans">
-                                             The draft has been prepared and verified against authorized evidence. Final publication is blocked until an authorized reviewer approves the request.
+                                             The backend has requested human review. Inspect the proposed draft and sources before deciding; a pending review does not establish factual verification.
                                            </p>
 
-                                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-2.5 bg-[#080d1a]/80 border border-amber-500/20 rounded-lg text-[11px] font-mono">
+                                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 p-2.5 bg-[#080d1a]/80 border border-amber-500/20 rounded-lg text-xs font-mono">
                                              <div>
-                                               <span className="text-slate-400 text-[10px] block uppercase">Status</span>
+                                               <span className="text-slate-400 text-xs block uppercase">Status</span>
                                                <span className="text-amber-300 font-semibold">WAITING FOR HUMAN</span>
                                              </div>
                                              <div>
-                                               <span className="text-slate-400 text-[10px] block uppercase">Requester</span>
+                                               <span className="text-slate-400 text-xs block uppercase">Requester</span>
                                                <span className="text-slate-200 font-semibold truncate block" title={user?.username || "Authorized Operator"}>
                                                  {user?.username || "Authorized Operator"}
                                                </span>
                                              </div>
                                              <div>
-                                               <span className="text-slate-400 text-[10px] block uppercase">Department</span>
+                                               <span className="text-slate-400 text-xs block uppercase">Department</span>
                                                <span className="text-slate-200 font-semibold truncate block" title={user?.department_name || "Operations"}>
                                                  {user?.department_name || "Operations"}
                                                </span>
                                              </div>
                                              <div>
-                                               <span className="text-slate-400 text-[10px] block uppercase">Approval ID</span>
+                                               <span className="text-slate-400 text-xs block uppercase">Approval ID</span>
                                                <span className="text-amber-300 font-semibold truncate block" title={matchedId || "Pending"}>
                                                  {matchedId || "Pending"}
                                                </span>
                                              </div>
                                            </div>
 
-                                           <div className="flex items-center space-x-2 text-[11px] text-slate-400 font-sans border-t border-amber-500/15 pt-2.5">
+                                           <div className="flex items-center space-x-2 text-xs text-slate-400 font-sans border-t border-amber-500/15 pt-2.5">
                                              <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                                              <span>Your work is safely paused. No final deliverable has been published yet.</span>
                                            </div>
@@ -2033,16 +2172,16 @@ export default function Home() {
                                        const downloadKey = artId || artFilename;
                                        const isDownloadingThis = downloadingDocId === downloadKey;
                                        const isDownloadedThis = downloadedDocId === downloadKey;
-                                       const fileSizeFormatted = art.file_size ? `${Math.round(art.file_size / 1024 * 10) / 10} KB` : "4.2 KB";
+                                       const fileSizeFormatted = art.file_size ? `${Math.round(art.file_size / 1024 * 10) / 10} KB` : "Not reported";
 
                                        return (
                                          <div className="mt-4 rounded-xl border border-emerald-500/40 bg-[#071318]/90 p-4 shadow-lg space-y-3 font-sans">
                                            <div className="flex items-center justify-between border-b border-emerald-500/20 pb-2.5">
                                              <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-emerald-300">
                                                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                                               <span>Approval Granted & Execution Completed</span>
+                                               <span>Artifact Reported by Backend</span>
                                              </div>
-                                             <span className="rounded bg-emerald-950/80 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-mono font-bold text-emerald-300">
+                                             <span className="rounded bg-emerald-950/80 border border-emerald-500/40 px-2 py-0.5 text-xs font-mono font-bold text-emerald-300">
                                                DELIVERABLE
                                              </span>
                                            </div>
@@ -2053,9 +2192,9 @@ export default function Home() {
                                                  <FileText className="h-5 w-5" />
                                                </div>
                                                <div className="min-w-0 space-y-0.5">
-                                                 <div className="text-[11px] text-slate-400 uppercase font-semibold tracking-wider">Final deliverable</div>
+                                                 <div className="text-xs text-slate-400 uppercase font-semibold tracking-wider">Final deliverable</div>
                                                  <div className="font-bold text-slate-100 text-sm capitalize truncate">{artTitle}</div>
-                                                 <div className="font-mono text-[11px] text-slate-400 truncate">{artFilename}</div>
+                                                 <div className="font-mono text-xs text-slate-400 truncate">{artFilename}</div>
                                                </div>
                                              </div>
 
@@ -2092,29 +2231,29 @@ export default function Home() {
                                              </div>
                                            </div>
 
-                                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-emerald-500/15 text-[11px] font-mono">
+                                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-emerald-500/15 text-xs font-mono">
                                              <div>
-                                               <span className="text-slate-400 text-[10px] block uppercase">Format</span>
+                                               <span className="text-slate-400 text-xs block uppercase">Format</span>
                                                <span className="text-emerald-300 font-bold px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/30 inline-block mt-0.5">
                                                  {formatName}
                                                </span>
                                              </div>
                                              <div>
-                                               <span className="text-slate-400 text-[10px] block uppercase">Size</span>
+                                               <span className="text-slate-400 text-xs block uppercase">Size</span>
                                                <span className="text-slate-200 font-semibold inline-block mt-0.5">{fileSizeFormatted}</span>
                                              </div>
                                              <div>
-                                               <span className="text-slate-400 text-[10px] block uppercase">Verification</span>
+                                               <span className="text-slate-400 text-xs block uppercase">Artifact status</span>
                                                <span className="text-emerald-400 font-semibold flex items-center space-x-1 mt-0.5">
                                                  <CheckCircle2 className="h-3 w-3 inline" />
-                                                 <span>Artifact verified</span>
+                                                 <span>Artifact metadata returned</span>
                                                </span>
                                              </div>
                                              <div>
-                                               <span className="text-slate-400 text-[10px] block uppercase">Reviewer auth</span>
+                                               <span className="text-slate-400 text-xs block uppercase">Review reference</span>
                                                <span className="text-emerald-300 font-semibold flex items-center space-x-1 mt-0.5">
                                                  <ShieldCheck className="h-3 w-3 inline" />
-                                                 <span>Human approval recorded</span>
+                                                 <span>{msg.metadata?.approval_id ? "Review reference returned" : "Not reported"}</span>
                                                </span>
                                              </div>
                                            </div>
@@ -2139,7 +2278,7 @@ export default function Home() {
                                            {(msg.task_type || msg.routing_info?.task_type) && <><dt>Task</dt><dd>{formatTaskType(msg.task_type || msg.routing_info?.task_type)}</dd></>}
                                            {(msg.model_id || msg.routing_info?.selected_model) && <><dt>Model</dt><dd>{msg.model_id || msg.routing_info?.selected_model}</dd></>}
                                            {msg.routing_info?.routing && <><dt>Routing</dt><dd>{msg.routing_info.routing}</dd></>}
-                                           {(msg.rag_used !== undefined || msg.routing_info?.rag_used !== undefined) && <><dt>RAG</dt><dd>{(msg.rag_used ?? msg.routing_info?.rag_used) ? "Grounded" : "Not used"}</dd></>}
+                                           {(msg.rag_used !== undefined || msg.routing_info?.rag_used !== undefined) && <><dt>Retrieval</dt><dd>{(msg.rag_used ?? msg.routing_info?.rag_used) ? "Used — support assessed separately" : "Not used"}</dd></>}
                                            {(msg.sandbox_execution || msg.metadata?.sandbox_execution) && <><dt>Sandbox</dt><dd>{(msg.sandbox_execution || msg.metadata?.sandbox_execution)?.success ? "Completed" : "Failed"}</dd></>}
                                            {msg.duration_ms !== undefined && <><dt>Duration</dt><dd>{msg.duration_ms} ms</dd></>}
                                          </dl>
@@ -2158,13 +2297,13 @@ export default function Home() {
                 </div>
 
                 {/* Bottom Input Composer */}
-                <div className="aegis-assistant-composer shrink-0 space-y-2">
+                <div style={{ padding: "var(--space-6)", background: "var(--element-bg)", borderColor: "var(--card-border)" }} className="aegis-assistant-composer shrink-0 space-y-2">
                   {editingPrompt && (
                     <div className="flex items-center justify-between px-3.5 py-2 bg-blue-950/50 border border-blue-500/30 rounded-lg text-xs text-blue-300 font-sans shadow-sm animate-fadeIn">
                       <div className="flex items-center space-x-2">
                         <Pencil className="h-3.5 w-3.5 text-blue-400 shrink-0" />
                         <span className="font-semibold text-slate-100">Editing previous prompt</span>
-                        <span className="text-[11px] text-slate-400 font-mono hidden sm:inline">• Original preserved in history</span>
+                        <span className="text-xs text-slate-400 font-mono hidden sm:inline">• Original preserved in history</span>
                       </div>
                       <button
                         type="button"
@@ -2188,14 +2327,18 @@ export default function Home() {
                     }`}>
                       <textarea
                         rows={2}
+                        maxLength={1000}
+                        onCompositionStart={() => { composingPrompt.current = true; }}
+                        onCompositionEnd={() => { composingPrompt.current = false; }}
                         value={inputMessage}
                         onChange={(e) => setInputMessage(e.target.value.slice(0, 1000))}
                         placeholder={editingPrompt ? "Modify prompt and click Update & Run..." : "Ask AEGIS..."}
-                        disabled={chatLoading}
+                        disabled={chatLoading || conversationDetailLoading}
                         aria-label="Ask AEGIS"
+                        aria-describedby="aegis-composer-help aegis-composer-limit"
                         className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-500 focus:outline-none font-sans resize-none leading-relaxed pr-10"
                         onKeyDown={(e) => {
-                          if (e.key === "Enter" && !e.shiftKey) {
+                          if (e.key === "Enter" && !e.shiftKey && !composingPrompt.current && !e.nativeEvent?.isComposing && e.nativeEvent?.keyCode !== 229) {
                             e.preventDefault();
                             handleSendMessage(inputMessage);
                           }
@@ -2203,7 +2346,7 @@ export default function Home() {
                       />
                       
                       <div className="flex items-center space-x-2 shrink-0">
-                        <span className="text-[10px] text-slate-500 font-mono select-none pr-1">
+                        <span className="text-xs text-slate-500 font-mono select-none pr-1">
                           {inputMessage.length}/1000
                         </span>
 
@@ -2218,9 +2361,10 @@ export default function Home() {
                             </button>
                             <button
                               type="submit"
-                              disabled={!inputMessage.trim() || chatLoading}
+                              disabled={!inputMessage.trim() || chatLoading || conversationDetailLoading}
                               className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors shadow"
                               title="Update & Run"
+                              aria-busy={chatLoading}
                             >
                               <span>Update & Run</span>
                               <Send className="h-3 w-3" />
@@ -2229,16 +2373,19 @@ export default function Home() {
                         ) : (
                           <button
                             type="submit"
-                            disabled={!inputMessage.trim() || chatLoading}
+                            disabled={!inputMessage.trim() || chatLoading || conversationDetailLoading}
                             className="h-9 w-9 rounded-lg bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                             title="Send Message"
                             aria-label="Send Message"
+                            aria-busy={chatLoading}
                           >
                             <Send className="h-4 w-4" />
                           </button>
                         )}
                       </div>
                     </div>
+                    <p id="aegis-composer-help" className="aegis-secondary-copy">{chatLoading ? "Input is disabled while the request runs." : "Enter to send · Shift+Enter for a new line."}</p>
+                    <p id="aegis-composer-limit" role="status" aria-live="polite" className="aegis-secondary-copy">{inputMessage.length >= 1000 ? "1,000-character limit reached. Shorten your message to add more text." : "Maximum 1,000 characters."}</p>
                   </form>
                 </div>
               </div>
@@ -2272,6 +2419,10 @@ export default function Home() {
             queryError={ragQueryError}
             history={knowledgeHistory}
             onSelectHistory={(item) => {
+              ragRequest.current++;
+              ragRequestPending.current = false;
+              setRagQueryLoading(false);
+              setRagQueryError(item.response ? null : "Details are unavailable for this history record.");
               setRagQueryText(item.query);
               setRagQueryResponse(item.response);
             }}
@@ -2291,6 +2442,7 @@ export default function Home() {
             uploadProgressStage={uploadProgressStage}
             uploadSuccess={uploadSuccess}
             uploadError={uploadError}
+            uploadResult={lastUploadDoc}
             search={docSearchQuery}
             setSearch={setDocSearchQuery}
             status={docStatusFilter}
@@ -2314,14 +2466,14 @@ export default function Home() {
       }
 
       case "models": {
-        const isRuntimeConnected = healthStatus?.services.ai_runtime === "healthy";
+        const runtimeState = healthLoading ? "checking" : healthError ? "unavailable" : healthStatus?.services?.ai_runtime === "healthy" ? "available" : healthStatus?.services?.ai_runtime === "degraded" ? "unavailable" : "unknown";
         return (
           <ModelsView
             models={modelRegistry}
             current={currentModel}
             loading={modelsLoading}
             error={modelsError}
-            runtimeHealthy={isRuntimeConnected}
+            runtimeState={runtimeState}
             switching={swappingModelId}
             testing={testingModelId}
             test={testResult}
@@ -2369,6 +2521,10 @@ export default function Home() {
             onClearSandboxHistory={() => setSandboxHistory([])}
             knowledgeHistory={knowledgeHistory}
             onSelectKnowledge={(item) => {
+              ragRequest.current++;
+              ragRequestPending.current = false;
+              setRagQueryLoading(false);
+              setRagQueryError(item.response ? null : "Details are unavailable for this history record.");
               setRagQueryText(item.query);
               setRagQueryResponse(item.response);
             }}
@@ -2401,13 +2557,13 @@ export default function Home() {
         const sandboxEvts = auditSummary?.sandbox_events ?? "Not available";
 
         return (
-          <div className="aegis-operational-view aegis-audit-view space-y-10 animate-fadeIn font-sans max-w-7xl mx-auto">
+          <div className="aegis-operational-view aegis-audit-view space-y-8 animate-fadeIn font-sans max-w-[var(--content-width)] mx-auto" style={{ overflowWrap: "anywhere" }}>
             {/* Page Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-white/5 pb-6 gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[var(--card-border)] pb-6 gap-4">
               <div>
-                <h1 className="text-2xl font-bold tracking-tight text-slate-100 uppercase">Audit Ledger</h1>
-                <p className="text-sm text-slate-450 mt-1 uppercase tracking-wider font-semibold">
-                  Append-only record of local security and AI runtime events.
+                <h1 className="text-2xl font-bold tracking-tight text-slate-100">Audit Ledger</h1>
+                <p className="text-sm text-slate-450 mt-1 leading-relaxed">
+                  Recorded security and AI runtime events.
                 </p>
               </div>
               <Button
@@ -2426,55 +2582,55 @@ export default function Home() {
 
             {/* 7 KPI Metrics Row */}
             <div className="space-y-4">
-              <h2 className="text-base font-bold text-slate-200 uppercase tracking-wide">Audit Ledger Summary</h2>
+              <h2 className="text-base font-semibold text-slate-200">Audit Ledger Summary</h2>
               {auditSummaryError && (
                 <div className="bg-rose-500/5 border border-rose-500/15 p-4 rounded-lg text-xs text-rose-400">
                   Unable to load authoritative audit totals. {auditSummaryError}
                 </div>
               )}
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-4">
-                <div className="bg-[#0c1220] border border-white/5 rounded-lg p-4 flex flex-col justify-between h-24 hover:border-slate-800 transition-colors">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Total Events</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-4">
+                <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-4 flex flex-col justify-between min-h-28 hover:border-slate-800 transition-colors">
+                  <span className="text-xs font-medium text-slate-400">Total Events</span>
                   <span className="text-xl font-bold text-slate-100 font-sans">{auditLogsLoading ? "..." : totalEvts}</span>
-                  <span className="text-[8px] text-slate-550 block font-mono">SQLite DB</span>
+                  <span className="text-xs text-slate-400 block font-mono">SQLite DB</span>
                 </div>
-                <div className="bg-[#0c1220] border border-white/5 rounded-lg p-4 flex flex-col justify-between h-24 hover:border-slate-800 transition-colors">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Successful</span>
+                <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-4 flex flex-col justify-between min-h-28 hover:border-slate-800 transition-colors">
+                  <span className="text-xs font-medium text-slate-400">Successful</span>
                   <span className="text-xl font-bold text-emerald-400 font-sans">{auditLogsLoading ? "..." : successEvts}</span>
-                  <span className="text-[8px] text-slate-550 block font-mono">Status: Success</span>
+                  <span className="text-xs text-slate-400 block font-mono">Status: Success</span>
                 </div>
-                <div className="bg-[#0c1220] border border-white/5 rounded-lg p-4 flex flex-col justify-between h-24 hover:border-slate-800 transition-colors">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Failed</span>
+                <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-4 flex flex-col justify-between min-h-28 hover:border-slate-800 transition-colors">
+                  <span className="text-xs font-medium text-slate-400">Failed</span>
                   <span className="text-xl font-bold text-rose-455 font-sans">{auditLogsLoading ? "..." : failedEvts}</span>
-                  <span className="text-[8px] text-slate-550 block font-mono">Status: Failure</span>
+                  <span className="text-xs text-slate-400 block font-mono">Status: Failure</span>
                 </div>
-                <div className="bg-[#0c1220] border border-white/5 rounded-lg p-4 flex flex-col justify-between h-24 hover:border-slate-800 transition-colors">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Security</span>
+                <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-4 flex flex-col justify-between min-h-28 hover:border-slate-800 transition-colors">
+                  <span className="text-xs font-medium text-slate-400">Security</span>
                   <span className="text-xl font-bold text-blue-400 font-sans">{auditLogsLoading ? "..." : securityEvts}</span>
-                  <span className="text-[8px] text-slate-550 block font-mono">Auth & Roles</span>
+                  <span className="text-xs text-slate-400 block font-mono">Auth & Roles</span>
                 </div>
-                <div className="bg-[#0c1220] border border-white/5 rounded-lg p-4 flex flex-col justify-between h-24 hover:border-slate-800 transition-colors">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">AI Runtime</span>
+                <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-4 flex flex-col justify-between min-h-28 hover:border-slate-800 transition-colors">
+                  <span className="text-xs font-medium text-slate-400">AI Runtime</span>
                   <span className="text-xl font-bold text-purple-400 font-sans">{auditLogsLoading ? "..." : aiEvts}</span>
-                  <span className="text-[8px] text-slate-550 block font-mono">Models & Agent</span>
+                  <span className="text-xs text-slate-400 block font-mono">Models & Agent</span>
                 </div>
-                <div className="bg-[#0c1220] border border-white/5 rounded-lg p-4 flex flex-col justify-between h-24 hover:border-slate-800 transition-colors">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">RAG Events</span>
+                <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-4 flex flex-col justify-between min-h-28 hover:border-slate-800 transition-colors">
+                  <span className="text-xs font-medium text-slate-400">RAG Events</span>
                   <span className="text-xl font-bold text-indigo-400 font-sans">{auditLogsLoading ? "..." : ragEvts}</span>
-                  <span className="text-[8px] text-slate-550 block font-mono">Search & Ingest</span>
+                  <span className="text-xs text-slate-400 block font-mono">Search & Ingest</span>
                 </div>
-                <div className="bg-[#0c1220] border border-white/5 rounded-lg p-4 flex flex-col justify-between h-24 hover:border-slate-800 transition-colors">
-                  <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Sandbox</span>
+                <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-4 flex flex-col justify-between min-h-28 hover:border-slate-800 transition-colors">
+                  <span className="text-xs font-medium text-slate-400">Sandbox</span>
                   <span className="text-xl font-bold text-amber-400 font-sans">{auditLogsLoading ? "..." : sandboxEvts}</span>
-                  <span className="text-[8px] text-slate-550 block font-mono">Code Exec</span>
+                  <span className="text-xs text-slate-400 block font-mono">Code Exec</span>
                 </div>
               </div>
             </div>
 
             {/* Filter Bar */}
-            <div className="bg-[#0c1220] border border-white/5 rounded-lg p-6 space-y-4">
-              <div className="flex items-center justify-between border-b border-white/5 pb-3">
-                <h3 className="text-sm font-bold text-slate-200 uppercase tracking-wide">Filter Audit Events</h3>
+            <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--card-border)] pb-3">
+                <h3 className="text-sm font-semibold text-slate-200">Filter Audit Events</h3>
                 {(auditActionFilter || auditStatusFilter || auditSearchQuery || auditUserFilter || auditStartDateFilter || auditEndDateFilter) && (
                   <Button
                     variant="ghost"
@@ -2486,7 +2642,7 @@ export default function Home() {
                       setAuditStartDateFilter("");
                       setAuditEndDateFilter("");
                     }}
-                    className="h-7 text-[11px] text-slate-400 hover:text-slate-200"
+                    className="h-7 text-xs text-slate-400 hover:text-slate-200"
                   >
                     Clear Filters
                   </Button>
@@ -2496,35 +2652,35 @@ export default function Home() {
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 text-xs">
                 {/* Search */}
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Search</label>
+                  <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Search</label>
                   <input
                     type="text"
                     value={auditSearchQuery}
                     onChange={(e) => setAuditSearchQuery(e.target.value)}
                     placeholder="Keyword..."
-                    className="w-full p-2.5 bg-[#05070c] border border-white/10 rounded-lg text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500/30 transition-all font-sans"
+                    className="w-full p-2.5 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500/30 transition-all font-sans"
                   />
                 </div>
 
                 {/* User */}
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">User</label>
+                  <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block">User</label>
                   <input
                     type="text"
                     value={auditUserFilter}
                     onChange={(e) => setAuditUserFilter(e.target.value)}
                     placeholder="Username..."
-                    className="w-full p-2.5 bg-[#05070c] border border-white/10 rounded-lg text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500/30 transition-all font-sans"
+                    className="w-full p-2.5 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500/30 transition-all font-sans"
                   />
                 </div>
 
                 {/* Action */}
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Action</label>
+                  <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Action</label>
                   <select
                     value={auditActionFilter}
                     onChange={(e) => setAuditActionFilter(e.target.value)}
-                    className="w-full p-2.5 bg-[#05070c] border border-white/10 rounded-lg text-slate-200 focus:outline-none focus:border-blue-500/30 cursor-pointer font-sans"
+                    className="w-full p-2.5 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-slate-200 focus:outline-none focus:border-blue-500/30 cursor-pointer font-sans"
                   >
                     <option value="">All Actions</option>
                     <option value="AUTH_LOGIN">AUTH_LOGIN</option>
@@ -2568,11 +2724,11 @@ export default function Home() {
 
                 {/* Status */}
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Status</label>
+                  <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Status</label>
                   <select
                     value={auditStatusFilter}
                     onChange={(e) => setAuditStatusFilter(e.target.value)}
-                    className="w-full p-2.5 bg-[#05070c] border border-white/10 rounded-lg text-slate-200 focus:outline-none focus:border-blue-500/30 cursor-pointer font-sans"
+                    className="w-full p-2.5 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-slate-200 focus:outline-none focus:border-blue-500/30 cursor-pointer font-sans"
                   >
                     <option value="">All Statuses</option>
                     <option value="success">Success</option>
@@ -2582,32 +2738,32 @@ export default function Home() {
 
                 {/* Start Date */}
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Start Date</label>
+                  <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block">Start Date</label>
                   <input
                     type="date"
                     value={auditStartDateFilter}
                     onChange={(e) => setAuditStartDateFilter(e.target.value)}
-                    className="w-full p-2.5 bg-[#05070c] border border-white/10 rounded-lg text-slate-200 focus:outline-none focus:border-blue-500/30 transition-all font-mono text-[11px]"
+                    className="w-full p-2.5 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-slate-200 focus:outline-none focus:border-blue-500/30 transition-all font-mono text-xs"
                   />
                 </div>
 
                 {/* End Date */}
                 <div className="space-y-1.5">
-                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">End Date</label>
+                  <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block">End Date</label>
                   <input
                     type="date"
                     value={auditEndDateFilter}
                     onChange={(e) => setAuditEndDateFilter(e.target.value)}
-                    className="w-full p-2.5 bg-[#05070c] border border-white/10 rounded-lg text-slate-200 focus:outline-none focus:border-blue-500/30 transition-all font-mono text-[11px]"
+                    className="w-full p-2.5 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-slate-200 focus:outline-none focus:border-blue-500/30 transition-all font-mono text-xs"
                   />
                 </div>
               </div>
             </div>
 
             {/* Live Event Table */}
-            <div className="bg-[#0c1220] border border-white/5 rounded-lg p-6 space-y-5">
-              <div className="border-b border-white/5 pb-3">
-                <h3 className="text-base font-bold text-slate-200 uppercase tracking-wide">Append-Only Application Audit Log</h3>
+            <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-6 space-y-5">
+              <div className="border-b border-[var(--card-border)] pb-3">
+                <h3 className="text-base font-semibold text-slate-200">Append-Only Application Audit Log</h3>
                 <p className="text-xs text-slate-450 mt-1">Application event records stored in local SQLite database.</p>
               </div>
 
@@ -2617,12 +2773,12 @@ export default function Home() {
                     <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
                     <span>AUDIT LEDGER ERROR</span>
                   </div>
-                  <p className="text-[11px] text-slate-400 pl-6 leading-relaxed">
+                  <p className="text-xs text-slate-400 pl-6 leading-relaxed">
                     Unable to fetch audit events from local SQLite database.
                   </p>
-                  <details className="pl-6 text-[10px] text-slate-500 cursor-pointer pt-1">
+                  <details className="pl-6 text-xs text-slate-500 cursor-pointer pt-1">
                     <summary className="font-mono hover:text-slate-400">View technical details</summary>
-                    <pre className="mt-2 p-2 bg-black/40 border border-white/5 rounded text-rose-300 font-mono whitespace-pre-wrap overflow-x-auto">
+                    <pre className="mt-2 p-2 bg-black/40 border border-[var(--card-border)] rounded text-rose-300 font-mono whitespace-pre-wrap overflow-x-auto">
                       {auditLogsError}
                     </pre>
                   </details>
@@ -2641,7 +2797,7 @@ export default function Home() {
                   <span className="text-xs font-mono uppercase font-bold tracking-wider">Querying SQLite audit database...</span>
                 </div>
               ) : filteredLogs.length === 0 ? (
-                <div className="text-center py-16 border border-dashed border-white/5 rounded-lg text-slate-500 space-y-2">
+                <div className="text-center py-16 border border-dashed border-[var(--card-border)] rounded-lg text-slate-500 space-y-2">
                   <History className="h-8 w-8 text-slate-600 mx-auto opacity-40" />
                   <p className="text-sm font-bold text-slate-300 uppercase tracking-wider">NO AUDIT EVENTS RECORDED</p>
                   <p className="text-xs text-slate-500">No recorded activity is currently available.</p>
@@ -2650,7 +2806,7 @@ export default function Home() {
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs leading-normal">
                     <thead>
-                      <tr className="border-b border-white/5 text-slate-500 uppercase tracking-widest text-[9px] font-bold">
+                      <tr className="border-b border-[var(--card-border)] text-slate-500 uppercase tracking-widest text-xs font-bold">
                         <th className="py-3 px-4">Timestamp</th>
                         <th className="py-3 px-4">Event ID</th>
                         <th className="py-3 px-4">Action</th>
@@ -2665,7 +2821,7 @@ export default function Home() {
                     <tbody className="divide-y divide-white/5 text-slate-300">
                       {filteredLogs.map((log) => (
                         <tr key={log.id} className="hover:bg-white/5 transition-colors">
-                          <td className="py-4 px-4 text-[11px] text-slate-400 font-mono">
+                          <td className="py-4 px-4 text-xs text-slate-400 font-mono">
                             {new Date(log.timestamp).toLocaleString()}
                           </td>
                           <td className="py-4 px-4 font-mono font-semibold text-slate-200 text-xs">
@@ -2677,10 +2833,10 @@ export default function Home() {
                           <td className="py-4 px-4 font-semibold text-slate-200">
                             {log.username || "System Process"}
                           </td>
-                          <td className="py-4 px-4 uppercase text-[11px] text-slate-400 font-mono">
+                          <td className="py-4 px-4 uppercase text-xs text-slate-400 font-mono">
                             {log.role || "SYSTEM"}
                           </td>
-                          <td className="py-4 px-4 text-slate-400 font-mono text-[11px]">
+                          <td className="py-4 px-4 text-slate-400 font-mono text-xs">
                             {log.component}
                           </td>
                           <td className="py-4 px-4">
@@ -2689,14 +2845,14 @@ export default function Home() {
                               label={log.status.toUpperCase()}
                             />
                           </td>
-                          <td className="py-4 px-4 text-slate-500 font-mono text-[10px] truncate max-w-[100px]">
+                          <td className="py-4 px-4 text-slate-500 font-mono text-xs truncate max-w-[100px]">
                             {log.request_id || "N/A"}
                           </td>
                           <td className="py-4 px-4 text-right">
                             <Button
                               variant="secondary"
                               onClick={() => setSelectedAuditLog(log)}
-                              className="h-7 px-2.5 text-[10px]"
+                              className="h-7 px-2.5 text-xs"
                             >
                               View Details
                             </Button>
@@ -2730,24 +2886,24 @@ export default function Home() {
         const adminUsers = usersList.filter(u => u.role === "admin").length;
 
         return (
-          <div className="aegis-operational-view aegis-access-view space-y-10 animate-fadeIn font-sans max-w-7xl mx-auto">
+          <div className="aegis-operational-view aegis-access-view space-y-8 animate-fadeIn font-sans max-w-[var(--content-width)] mx-auto" style={{ overflowWrap: "anywhere" }}>
             {/* Page Header & Administrator Domain Scope Banner */}
-            <div className="border-b border-white/5 pb-6 space-y-4">
+            <div className="border-b border-[var(--card-border)] pb-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-2xl font-bold tracking-tight text-slate-100 uppercase">Access Control</h1>
-                  <p className="text-sm text-slate-450 mt-1 uppercase tracking-wider font-semibold">
-                    Manage authorized operators and their roles within the sovereign node.
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-100">User Management</h1>
+                  <p className="text-sm text-slate-450 mt-1 leading-relaxed">
+                    Manage authorized accounts and their assigned roles.
                   </p>
                 </div>
                 {user && (
-                  <div className="bg-[#0c1220] border border-blue-500/20 rounded-lg px-4 py-2.5 flex items-center space-x-3 text-xs font-mono shadow-sm">
+                  <div className="bg-[var(--panel-bg)] border border-blue-500/20 rounded-lg px-4 py-2.5 flex items-center space-x-3 text-xs font-mono shadow-sm">
                     <Shield className="h-4 w-4 text-blue-400 shrink-0" />
                     <div>
                       <div className="text-slate-200">
                         Administrator: <span className="font-bold text-blue-400">{user.username}</span>
                       </div>
-                      <div className="text-[10px] text-slate-400">
+                      <div className="text-xs text-slate-400">
                         Domain: <span className="text-emerald-400 font-bold uppercase">{user.department_name || "Administration"}</span> | Scope: <span className="text-slate-300">{user.department_name ? `${user.department_name} users only` : "System scope"}</span>
                       </div>
                     </div>
@@ -2758,35 +2914,35 @@ export default function Home() {
 
             {/* User Management KPI Row */}
             <div className="space-y-4">
-              <h2 className="text-base font-bold text-slate-200 uppercase tracking-wide">User Management</h2>
+              <h2 className="text-base font-bold text-slate-200">Account overview</h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                <div className="bg-[#0c1220] border border-white/5 rounded-lg p-6 flex flex-col justify-between h-28 hover:border-slate-800 transition-colors">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Total Users</span>
+                <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-6 flex flex-col justify-between h-28 hover:border-slate-800 transition-colors">
+                  <span className="text-xs font-medium text-slate-400">Total Users</span>
                   <span className="text-2xl font-bold text-slate-100 mt-2 block font-sans">
-                    {usersLoading ? "..." : totalUsers}
+                    {usersLoading ? "..." : usersError ? "Unavailable" : totalUsers}
                   </span>
-                  <span className="text-[9px] text-slate-550 block font-mono">Registered Node Accounts</span>
+                  <span className="text-xs text-slate-400 block font-mono">Registered Node Accounts</span>
                 </div>
-                <div className="bg-[#0c1220] border border-white/5 rounded-lg p-6 flex flex-col justify-between h-28 hover:border-slate-800 transition-colors">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Active</span>
+                <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-6 flex flex-col justify-between h-28 hover:border-slate-800 transition-colors">
+                  <span className="text-xs font-medium text-slate-400">Active</span>
                   <span className="text-2xl font-bold text-emerald-400 mt-2 block font-sans">
-                    {usersLoading ? "..." : activeUsers}
+                    {usersLoading ? "..." : usersError ? "Unavailable" : activeUsers}
                   </span>
-                  <span className="text-[9px] text-slate-550 block font-mono">Operational Access Granted</span>
+                  <span className="text-xs text-slate-400 block font-mono">Operational Access Granted</span>
                 </div>
-                <div className="bg-[#0c1220] border border-white/5 rounded-lg p-6 flex flex-col justify-between h-28 hover:border-slate-800 transition-colors">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Inactive</span>
+                <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-6 flex flex-col justify-between h-28 hover:border-slate-800 transition-colors">
+                  <span className="text-xs font-medium text-slate-400">Inactive</span>
                   <span className="text-2xl font-bold text-rose-455 mt-2 block font-sans">
-                    {usersLoading ? "..." : inactiveUsers}
+                    {usersLoading ? "..." : usersError ? "Unavailable" : inactiveUsers}
                   </span>
-                  <span className="text-[9px] text-slate-550 block font-mono">Disabled Credentials</span>
+                  <span className="text-xs text-slate-400 block font-mono">Disabled Credentials</span>
                 </div>
-                <div className="bg-[#0c1220] border border-white/5 rounded-lg p-6 flex flex-col justify-between h-28 hover:border-slate-800 transition-colors">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Administrators</span>
+                <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-6 flex flex-col justify-between h-28 hover:border-slate-800 transition-colors">
+                  <span className="text-xs font-medium text-slate-400">Administrators</span>
                   <span className="text-2xl font-bold text-blue-400 mt-2 block font-sans">
-                    {usersLoading ? "..." : adminUsers}
+                    {usersLoading ? "..." : usersError ? "Unavailable" : adminUsers}
                   </span>
-                  <span className="text-[9px] text-slate-550 block font-mono">Full Control Scope</span>
+                  <span className="text-xs text-slate-400 block font-mono">Full Control Scope</span>
                 </div>
               </div>
             </div>
@@ -2794,9 +2950,9 @@ export default function Home() {
             {/* Provision Form & User Table Grid */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
               {/* Provision Form */}
-              <div className="lg:col-span-1 bg-[#0c1220] border border-white/5 rounded-lg p-6 space-y-5">
-                <div className="border-b border-white/5 pb-3">
-                  <h3 className="text-base font-bold text-slate-200 uppercase tracking-wide">Provision Operator</h3>
+              <div className="lg:col-span-1 bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-6 space-y-5">
+                <div className="border-b border-[var(--card-border)] pb-3">
+                  <h3 className="text-base font-semibold text-slate-200">Provision Operator</h3>
                   <p className="text-xs text-slate-450 mt-1">
                     New operators receive local credentials mapped to authorized node role scopes.
                   </p>
@@ -2809,20 +2965,20 @@ export default function Home() {
                       <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-400" />
                       <span>Department Assignment Required</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                    <p className="text-xs text-slate-400 leading-relaxed">
                       Administrator department is not configured. User provisioning is unavailable until a department is assigned.
                     </p>
                   </div>
                 ) : (
                   <>
-                    <div className="bg-[#05070c] border border-white/10 rounded-lg p-3 space-y-1.5">
+                    <div className="bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg p-3 space-y-1.5">
                       <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Admin Domain</span>
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-mono">
+                        <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Admin Domain</span>
+                        <span className="text-xs font-semibold px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 font-mono">
                           [ {user.department_name || `Dept #${user.department_id}`} ] (READ ONLY)
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-400 leading-tight">
+                      <p className="text-xs text-slate-400 leading-tight">
                         New users provisioned by this administrator will belong to <strong className="text-slate-200">{user.department_name || `Dept #${user.department_id}`}</strong>.
                       </p>
                     </div>
@@ -2835,7 +2991,7 @@ export default function Home() {
                           value={provisionForm.username}
                           onChange={(e) => setProvisionForm({ ...provisionForm, username: e.target.value })}
                           placeholder="e.g. op_john_doe"
-                          className="w-full p-3 bg-[#05070c] border border-white/10 rounded-lg text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500/30 transition-all font-mono"
+                          className="w-full p-3 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500/30 transition-all font-mono"
                         />
                       </div>
                       <div className="space-y-1.5">
@@ -2845,7 +3001,7 @@ export default function Home() {
                           value={provisionForm.password}
                           onChange={(e) => setProvisionForm({ ...provisionForm, password: e.target.value })}
                           placeholder="Minimum 8 characters"
-                          className="w-full p-3 bg-[#05070c] border border-white/10 rounded-lg text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500/30 transition-all font-mono"
+                          className="w-full p-3 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-blue-500/30 transition-all font-mono"
                         />
                       </div>
                       <div className="space-y-1.5">
@@ -2853,7 +3009,7 @@ export default function Home() {
                         <select
                           value={provisionForm.role}
                           onChange={(e) => setProvisionForm({ ...provisionForm, role: e.target.value })}
-                          className="w-full p-3 bg-[#05070c] border border-white/10 rounded-lg text-xs text-slate-200 focus:outline-none focus:border-blue-500/30 cursor-pointer font-sans"
+                          className="w-full p-3 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-xs text-slate-200 focus:outline-none focus:border-blue-500/30 cursor-pointer font-sans"
                         >
                           <option value="user">User (Standard Operator)</option>
                           <option value="admin">Admin (System Controller)</option>
@@ -2885,12 +3041,12 @@ export default function Home() {
                       <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
                       <span>User provisioning failed</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 pl-6 leading-relaxed">
+                    <p className="text-xs text-slate-400 pl-6 leading-relaxed">
                       Please check the input parameters and confirm user uniqueness.
                     </p>
-                    <details className="pl-6 text-[10px] text-slate-500 cursor-pointer pt-1">
+                    <details className="pl-6 text-xs text-slate-500 cursor-pointer pt-1">
                       <summary className="font-mono hover:text-slate-400">View technical details</summary>
-                      <pre className="mt-2 p-2 bg-black/40 border border-white/5 rounded text-rose-300 font-mono whitespace-pre-wrap overflow-x-auto">
+                      <pre className="mt-2 p-2 bg-black/40 border border-[var(--card-border)] rounded text-rose-300 font-mono whitespace-pre-wrap overflow-x-auto">
                         {provisionError}
                       </pre>
                     </details>
@@ -2899,10 +3055,10 @@ export default function Home() {
               </div>
 
               {/* User List Table */}
-              <div className="lg:col-span-2 bg-[#0c1220] border border-white/5 rounded-lg p-6 space-y-5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-white/5 pb-4 gap-4">
+              <div className="lg:col-span-2 bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-lg p-6 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[var(--card-border)] pb-4 gap-4">
                   <div>
-                    <h3 className="text-base font-bold text-slate-200 uppercase tracking-wide">Registered Node Users</h3>
+                    <h3 className="text-base font-semibold text-slate-200">Registered Node Users</h3>
                     <p className="text-xs text-slate-450 mt-1">Authorized operator identities logged into local authentication stores.</p>
                   </div>
                   <Button
@@ -2910,7 +3066,7 @@ export default function Home() {
                     onClick={loadUsersList}
                     disabled={usersLoading}
                     icon={<RefreshCw className={`h-3.5 w-3.5 ${usersLoading ? "animate-spin text-blue-400" : ""}`} />}
-                    className="h-8 text-[11px] px-3"
+                    className="h-8 text-xs px-3"
                   >
                     Refresh List
                   </Button>
@@ -2924,7 +3080,7 @@ export default function Home() {
                     value={usersSearchQuery}
                     onChange={(e) => setUsersSearchQuery(e.target.value)}
                     placeholder="Search users by username..."
-                    className="w-full pl-9 pr-4 py-2 bg-[#05070c] border border-white/10 rounded-lg text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500/30 transition-all font-sans"
+                    className="w-full pl-9 pr-4 py-2 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500/30 transition-all font-sans"
                   />
                 </div>
 
@@ -2934,20 +3090,20 @@ export default function Home() {
                       <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
                       <span>User registry query failed</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 pl-6 leading-relaxed">
+                    <p className="text-xs text-slate-400 pl-6 leading-relaxed">
                       Unable to fetch registered operator list from local database.
                     </p>
-                    <details className="pl-6 text-[10px] text-slate-500 cursor-pointer pt-1">
+                    <details className="pl-6 text-xs text-slate-500 cursor-pointer pt-1">
                       <summary className="font-mono hover:text-slate-400">View technical details</summary>
-                      <pre className="mt-2 p-2 bg-black/40 border border-white/5 rounded text-rose-300 font-mono whitespace-pre-wrap overflow-x-auto">
+                      <pre className="mt-2 p-2 bg-black/40 border border-[var(--card-border)] rounded text-rose-300 font-mono whitespace-pre-wrap overflow-x-auto">
                         {usersError}
                       </pre>
                     </details>
                   </div>
                 )}
 
-                {filteredUsers.length === 0 && !usersLoading ? (
-                  <div className="text-center py-16 border border-dashed border-white/5 rounded-lg text-slate-500 space-y-2">
+                {usersError ? null : filteredUsers.length === 0 && !usersLoading ? (
+                  <div className="text-center py-16 border border-dashed border-[var(--card-border)] rounded-lg text-slate-500 space-y-2">
                     <User className="h-8 w-8 text-slate-600 mx-auto opacity-40" />
                     <p className="text-sm font-bold text-slate-300 uppercase tracking-wider">No operator records found</p>
                     <p className="text-xs text-slate-500">No users match your active search filter query.</p>
@@ -2956,7 +3112,7 @@ export default function Home() {
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs leading-normal">
                       <thead>
-                        <tr className="border-b border-white/5 text-slate-500 uppercase tracking-widest text-[9px] font-bold">
+                        <tr className="border-b border-[var(--card-border)] text-slate-500 uppercase tracking-widest text-xs font-bold">
                           <th className="py-3 px-4">Username</th>
                           <th className="py-3 px-4">Role</th>
                           <th className="py-3 px-4">Department</th>
@@ -2974,13 +3130,13 @@ export default function Home() {
                               <select
                                 value={u.role}
                                 onChange={(e) => handleUpdateUserRole(u.username, e.target.value)}
-                                className="bg-[#05070c] border border-white/10 rounded px-2 py-1 text-xs text-slate-200 cursor-pointer focus:outline-none focus:border-blue-500/30 font-sans"
+                                className="bg-[var(--element-bg)] border border-[var(--card-border)] rounded px-2 py-1 text-xs text-slate-200 cursor-pointer focus:outline-none focus:border-blue-500/30 font-sans"
                               >
                                 <option value="user">User</option>
                                 <option value="admin">Admin</option>
                               </select>
                             </td>
-                            <td className="py-4 px-4 font-mono text-[11px]">
+                            <td className="py-4 px-4 font-mono text-xs">
                               <span className="px-2 py-0.5 rounded bg-blue-500/5 border border-blue-500/15 text-blue-300">
                                 {u.department_name || (u.department_id ? `Dept #${u.department_id}` : "Unassigned")}
                               </span>
@@ -2996,10 +3152,10 @@ export default function Home() {
                                 />
                               </button>
                             </td>
-                            <td className="py-4 px-4 text-slate-400 font-mono text-[11px]">
+                            <td className="py-4 px-4 text-slate-400 font-mono text-xs">
                               {u.must_change_password ? "MUST CHANGE" : "NORMAL"}
                             </td>
-                            <td className="py-4 px-4 text-slate-400 font-mono text-[11px]">
+                            <td className="py-4 px-4 text-slate-400 font-mono text-xs">
                               {u.created_at ? new Date(u.created_at).toLocaleDateString() : "N/A"}
                             </td>
                             <td className="py-4 px-4 text-right">
@@ -3011,7 +3167,7 @@ export default function Home() {
                                   setResetError(null);
                                   setNewPasswordResetValue("");
                                 }}
-                                className="h-7 px-2.5 text-[10px]"
+                                className="h-7 px-2.5 text-xs"
                               >
                                 Reset Password
                               </Button>
@@ -3026,73 +3182,77 @@ export default function Home() {
             </div>
 
             {/* Password Reset Confirmation Modal */}
-            {passwordResetTarget && (
-              <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                <div className="bg-[#0c1220] border border-white/10 max-w-md w-full rounded-lg p-6 space-y-5 shadow-2xl">
-                  <div className="flex items-center justify-between border-b border-white/5 pb-3">
-                    <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wide">Reset Operator Password</h3>
-                    <button 
-                      onClick={() => setPasswordResetTarget(null)}
-                      className="text-slate-500 hover:text-slate-300 text-xs font-bold cursor-pointer"
-                    >
-                      Close
-                    </button>
-                  </div>
-                  
+            <Modal
+              open={Boolean(passwordResetTarget)}
+              title="Reset Operator Password"
+              onCancel={closePasswordReset}
+              footer={null}
+              keyboard={!resetPending}
+              mask={{ closable: !resetPending }}
+              closable={!resetPending}
+            >
+                <div className="space-y-5">
                   <p className="text-xs text-slate-400 leading-relaxed">
-                    Setting a reset password for user <strong className="text-slate-200 font-mono">{passwordResetTarget.username}</strong> will update credentials and set the password change flag.
+                    Setting a reset password for user <strong className="text-slate-200 font-mono">{passwordResetTarget?.username}</strong> will update credentials and set the password change flag.
                   </p>
 
                   <form onSubmit={handleResetUserPassword} className="space-y-4">
                     <div className="space-y-1.5">
-                      <label className="text-xs font-semibold text-slate-300 block">New Password</label>
+                      <label htmlFor="admin-reset-password" className="text-xs font-semibold text-slate-300 block">New Password</label>
                       <input
                         type="password"
+                        id="admin-reset-password"
+                        autoComplete="new-password"
+                        disabled={resetPending || Boolean(resetSuccess)}
+                        aria-invalid={resetInvalid}
+                        aria-describedby={resetError ? "admin-reset-error" : undefined}
                         value={newPasswordResetValue}
                         onChange={(e) => setNewPasswordResetValue(e.target.value)}
                         placeholder="Minimum 8 characters"
-                        className="w-full p-3 bg-[#05070c] border border-white/10 rounded-lg text-xs text-slate-200 focus:outline-none focus:border-blue-500/30 transition-all font-mono"
+                        className="w-full p-3 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-lg text-xs text-slate-200 focus:outline-none focus:border-blue-500/30 transition-all font-mono"
                       />
                     </div>
-                    <div className="flex justify-end space-x-3 pt-2">
+                    <div className="flex flex-wrap justify-end gap-3 pt-2">
                       <Button 
                         type="button" 
                         variant="ghost" 
-                        onClick={() => setPasswordResetTarget(null)}
+                        onClick={closePasswordReset}
+                        disabled={resetPending}
                       >
                         Cancel
                       </Button>
                       <Button
                         type="submit"
                         variant="primary"
-                        disabled={!newPasswordResetValue}
+                        loading={resetPending}
+                        disabled={resetPending || Boolean(resetSuccess) || !newPasswordResetValue}
                       >
-                        Apply Password Reset
+                        {resetPending ? "Resetting password…" : "Apply Password Reset"}
                       </Button>
                     </div>
                   </form>
 
+                  {resetPending && <p role="status" aria-live="polite">Resetting password…</p>}
                   {resetSuccess && (
-                    <div className="bg-emerald-500/5 border border-emerald-500/15 p-4 rounded-lg flex items-start space-x-3 text-emerald-400 text-xs">
+                    <div role="status" aria-live="polite" className="bg-emerald-500/5 border border-emerald-500/15 p-4 rounded-lg flex items-start space-x-3 text-emerald-400 text-xs">
                       <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
                       <span>{resetSuccess}</span>
                     </div>
                   )}
 
                   {resetError && (
-                    <div className="bg-rose-500/5 border border-rose-500/15 p-4 rounded-lg space-y-2 text-xs text-rose-400">
+                    <div id="admin-reset-error" role="alert" className="bg-rose-500/5 border border-rose-500/15 p-4 rounded-lg space-y-2 text-xs text-rose-400">
                       <div className="flex items-start space-x-2 font-semibold">
                         <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
                         <span>Password reset failed</span>
                       </div>
-                      <p className="text-[11px] text-slate-400 pl-6 leading-relaxed">
-                        Please verify password strength criteria.
+                      <p className="text-xs text-slate-400 pl-6 leading-relaxed">
+                        {resetError}
                       </p>
                     </div>
                   )}
                 </div>
-              </div>
-            )}
+            </Modal>
           </div>
         );
       }
@@ -3140,13 +3300,14 @@ export default function Home() {
 
   if (loading) {
     return (
-      <div className="h-screen w-screen bg-[#070c14] flex flex-col items-center justify-center space-y-4 font-mono select-none">
+      <div role="status" aria-live="polite" className="aegis-auth-state h-screen w-screen bg-[#070c14] flex flex-col items-center justify-center space-y-4 font-mono select-none">
         <div className="relative flex items-center justify-center">
           <div className="absolute h-12 w-12 rounded-full border border-blue-500/20 animate-ping opacity-60" />
           <div className="h-10 w-10 rounded bg-blue-500/5 border border-blue-500/20 flex items-center justify-center text-blue-400">
             <ShieldCheck className="h-5 w-5 animate-pulse" />
           </div>
         </div>
+        <span>Restoring your session…</span>
       </div>
     );
   }
@@ -3159,7 +3320,7 @@ export default function Home() {
   // Gated forced password change panel
   if (user.must_change_password) {
     return (
-      <div className="h-screen w-screen bg-[#070c14] flex items-center justify-center p-4 font-mono">
+      <div className="aegis-auth-state h-screen w-screen bg-[#070c14] flex items-center justify-center p-4 font-mono">
         <div className="w-full max-w-[420px] bg-[#090e1a] border border-white/5 rounded p-8 space-y-6">
           <div className="flex flex-col items-center text-center">
             <div className="h-10 w-10 rounded bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-500 mb-3 animate-bounce">

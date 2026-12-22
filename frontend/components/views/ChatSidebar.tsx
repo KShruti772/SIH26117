@@ -80,33 +80,22 @@ export default function ChatSidebar({
 
     return (
       <div className="space-y-1.5 mb-5">
-        <div className="flex items-center space-x-1.5 px-3 py-1 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-          <ClockCircleOutlined className="text-[10px]" />
+        <div className="flex items-center space-x-1.5 px-3 py-1 text-xs font-medium text-slate-400">
+          <ClockCircleOutlined className="text-xs" />
           <span>{groupTitle}</span>
-          <span className="text-slate-600 font-mono text-[10px]">({items.length})</span>
+          <span className="text-slate-600 font-mono text-xs">({items.length})</span>
         </div>
 
         {items.map((conv) => {
           const isActive = activeSessionId === conv.id;
-          const displayTime = new Date(
-            conv.last_message_at || conv.updated_at || conv.created_at
-          ).toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit"
-          });
+          const timestamp = conv.last_message_at || conv.updated_at || conv.created_at;
+          const date = new Date(timestamp);
+          const validDate = !Number.isNaN(date.getTime());
+          const displayTime = validDate ? date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Time unavailable";
 
           return (
             <div
               key={conv.id}
-              onClick={() => onSelectConversation(conv.id)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  onSelectConversation(conv.id);
-                }
-              }}
-              role="button"
-              tabIndex={0}
               className={`w-full p-3 rounded-lg border transition-colors cursor-pointer flex items-center justify-between group relative text-left ${
                 isActive
                   ? "bg-blue-600/15 border-blue-500/40 text-slate-100 font-semibold"
@@ -117,14 +106,18 @@ export default function ChatSidebar({
                 <span className="absolute left-0 top-1/2 -translate-y-1/2 h-7 w-1 rounded-r-full bg-blue-500" />
               )}
 
-              <div className="flex-1 min-w-0 pr-2 space-y-1">
-                <span className="text-xs font-semibold block truncate" title={conv.title}>
-                  • {conv.title || "New Conversation"}
+              <button type="button" onClick={() => onSelectConversation(conv.id)}
+                aria-label={`Open conversation: ${conv.title || "New Conversation"}`}
+                aria-current={isActive ? "true" : undefined}
+                className="flex-1 min-w-0 pr-2 space-y-1 text-left cursor-pointer">
+                <span className="text-sm font-semibold block break-all" title={conv.title}>
+                  {conv.title || "New Conversation"}
                 </span>
-                <div className="flex items-center space-x-2 text-[10px] text-slate-400">
-                  <span className="font-mono text-slate-400">{displayTime}</span>
-                </div>
-              </div>
+                <span className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                  <time dateTime={validDate ? date.toISOString() : undefined} title={validDate ? date.toLocaleString() : undefined}>{displayTime}</time>
+                  {isActive && <span className="text-blue-300">Selected</span>}
+                </span>
+              </button>
 
               <Popconfirm
                 title="Delete this conversation?"
@@ -136,8 +129,7 @@ export default function ChatSidebar({
                 <Tooltip title="Delete conversation">
                   <button
                     type="button"
-                    onClick={(event) => event.stopPropagation()}
-                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1.5 text-slate-400 hover:text-rose-400 transition-opacity cursor-pointer rounded-lg hover:bg-rose-500/10"
+                    className="opacity-100 p-1.5 text-slate-400 hover:text-rose-400 transition-opacity cursor-pointer rounded-lg hover:bg-rose-500/10"
                     aria-label={`Delete ${conv.title || "conversation"}`}
                   >
                     <DeleteOutlined className="text-xs" />
@@ -152,12 +144,12 @@ export default function ChatSidebar({
   };
 
   return (
-    <div className="h-full flex flex-col bg-[#0d1322]/90 border border-slate-800/80 backdrop-blur-xl rounded-2xl overflow-hidden shadow-xl">
+    <div className="h-full min-h-0 flex flex-col bg-[var(--panel-bg)] overflow-hidden">
       {/* Panel Header */}
-      <div className="p-4 border-b border-slate-800/80 space-y-3 bg-[#090e1a]/80 shrink-0">
+      <div className="p-4 border-b border-slate-800/80 space-y-3 bg-[var(--element-bg)] shrink-0">
         <div className="flex items-center justify-between">
-          {title && <div className="flex items-center space-x-2"><MessageOutlined className="text-blue-400 text-sm" /><h2 className="text-xs font-bold text-slate-200 uppercase tracking-wider">{title}</h2></div>}
-          <span className="text-[11px] text-slate-400 font-mono">
+          {title && <div className="flex items-center space-x-2"><MessageOutlined className="text-blue-400 text-sm" /><h2 className="text-base font-semibold text-slate-200">{title}</h2></div>}
+          <span className="text-xs text-slate-400 font-mono">
             {conversations.length} {conversations.length === 1 ? "session" : "sessions"}
           </span>
         </div>
@@ -174,12 +166,12 @@ export default function ChatSidebar({
         {/* Search filter */}
         <Input
           prefix={<SearchOutlined className="text-slate-500 text-xs" />}
+          aria-label="Filter conversations"
           placeholder="Filter conversations…"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           allowClear
-          size="small"
-          className="bg-[#050811] border-slate-800 text-xs"
+          className="text-sm"
         />
       </div>
 
@@ -202,7 +194,7 @@ export default function ChatSidebar({
               {searchQuery ? "No conversations match your filter." : "No conversations yet"}
             </p>
             {!searchQuery && (
-              <p className="text-[11px] text-slate-500">Start a new conversation to begin.</p>
+              <p className="text-xs text-slate-500">Start a new conversation to begin.</p>
             )}
           </div>
         ) : (

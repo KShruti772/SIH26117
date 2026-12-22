@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import {
+  Alert,
   Badge,
   Button,
   Card,
@@ -79,7 +80,7 @@ function groupItemsByDate(items: UnifiedHistoryItem[]): {
 
   items.forEach((item) => {
     const itemTime = new Date(item.timestamp).getTime();
-    if (isNaN(itemTime)) return;
+    if (isNaN(itemTime)) { earlier.push(item); return; }
     if (itemTime >= todayStart) {
       today.push(item);
     } else if (itemTime >= yesterdayStart) {
@@ -170,7 +171,7 @@ export default function HistoryView(props: HistoryViewProps) {
       <div className="space-y-3 mb-6">
         <div className="flex items-center space-x-2 px-1">
           <ClockCircleOutlined className="text-slate-400 text-xs" />
-          <Typography.Text strong className="text-xs text-slate-300 uppercase tracking-wider">
+          <Typography.Text strong className="text-sm text-slate-300">
             {title} ({list.length})
           </Typography.Text>
         </div>
@@ -178,14 +179,23 @@ export default function HistoryView(props: HistoryViewProps) {
           {list.map((item) => (
             <div
               key={item.id}
+              role="button"
+              tabIndex={0}
+              aria-label={`Open ${item.badgeText || item.category}: ${item.title}`}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  handleClickItem(item);
+                }
+              }}
               onClick={() => handleClickItem(item)}
-              className="p-4 bg-[#0d1322] hover:bg-[#131b2e] border border-slate-800 hover:border-blue-500/50 rounded-lg cursor-pointer transition-colors group"
+              className="p-5 bg-[var(--panel-bg)] hover:bg-[var(--surface-hover)] border border-[var(--card-border)] hover:border-blue-500/50 rounded-xl cursor-pointer transition-colors group"
             >
-              <div className="flex items-center justify-between">
-                <Tag color={item.badgeColor} className="!mr-0 font-bold text-[10px]">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                <Tag color={item.badgeColor} className="!mr-0 font-bold text-xs">
                   {item.badgeText}
                 </Tag>
-                <Typography.Text type="secondary" className="text-[11px] font-mono">
+                <Typography.Text type="secondary" className="text-xs font-mono">
                   {new Date(item.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                 </Typography.Text>
               </div>
@@ -203,7 +213,7 @@ export default function HistoryView(props: HistoryViewProps) {
   };
 
   return (
-    <div className="aegis-view-stack">
+    <div className="aegis-view-stack" style={{ gap: "var(--space-8)" }}>
       {/* Heading */}
       <section className="aegis-view-heading">
         <div>
@@ -222,9 +232,10 @@ export default function HistoryView(props: HistoryViewProps) {
       </section>
 
       {/* Filter and Search Controls */}
-      <Card className="aegis-panel-card mb-6">
+      <Card className="aegis-panel-card">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <Radio.Group
+            style={{ display: "flex", flexWrap: "wrap", gap: 4 }}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             buttonStyle="solid"
@@ -260,6 +271,7 @@ export default function HistoryView(props: HistoryViewProps) {
           </Radio.Group>
 
           <Input
+            aria-label="Search workspace history"
             placeholder="Search history..."
             prefix={<SearchOutlined />}
             value={searchQuery}
@@ -270,6 +282,8 @@ export default function HistoryView(props: HistoryViewProps) {
         </div>
       </Card>
 
+      {(filter === "ALL" || filter === "AI") && props.conversationsLoading && <div role="status" aria-live="polite">Loading conversation history…</div>}
+      {(filter === "ALL" || filter === "AI") && props.conversationsError && <Alert role="alert" type="error" title="Conversation history unavailable" description={props.conversationsError} action={<Button onClick={props.onRefreshConversations}>Retry</Button>} />}
       {/* History Listing */}
       {filteredItems.length === 0 ? (
         <Card className="aegis-panel-card p-8 text-center">
@@ -278,7 +292,7 @@ export default function HistoryView(props: HistoryViewProps) {
             description={
               searchQuery
                 ? `No history items matching "${searchQuery}".`
-                : "No activity yet."
+                : (filter === "ALL" || filter === "AI") && props.conversationsLoading ? "Conversation history is loading." : (filter === "ALL" || filter === "AI") && props.conversationsError ? "Conversation history could not be loaded." : "No activity yet."
             }
           />
         </Card>
