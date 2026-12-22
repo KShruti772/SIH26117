@@ -29,10 +29,13 @@ export default function SafeMarkdown({ content, className }: SafeMarkdownProps) 
         remarkPlugins={[remarkGfm]}
         skipHtml
         components={{
-          h1: ({ children }) => <h1>{children}</h1>,
-          h2: ({ children }) => <h2>{children}</h2>,
-          h3: ({ children }) => <h3>{children}</h3>,
-          h4: ({ children }) => <h4>{children}</h4>,
+          h1: ({ children }) => <h2 className="aegis-markdown-heading-1">{children}</h2>,
+          h2: ({ children }) => <h3 className="aegis-markdown-heading-2">{children}</h3>,
+          h3: ({ children }) => <h4 className="aegis-markdown-heading-3">{children}</h4>,
+          h4: ({ children }) => <h5 className="aegis-markdown-heading-4">{children}</h5>,
+          h5: ({ children }) => <h6>{children}</h6>,
+          h6: ({ children }) => <h6>{children}</h6>,
+          pre: ({ children }) => <>{children}</>,
           p: ({ children }) => <p>{children}</p>,
           ul: ({ children }) => <ul>{children}</ul>,
           ol: ({ children }) => <ol>{children}</ol>,
@@ -47,11 +50,11 @@ export default function SafeMarkdown({ content, className }: SafeMarkdownProps) 
             return isBlock ? (
               <div className="aegis-markdown-code-block">
                 {language && <div className="aegis-markdown-code-language">{language}</div>}
-                <pre><code className={codeClassName} {...props}>{value}</code></pre>
+                <pre tabIndex={0} aria-label={language ? `${language} code` : "Code block"}><code className={codeClassName} {...props}>{value}</code></pre>
               </div>
             ) : <code {...props}>{children}</code>;
           },
-          table: ({ children }) => <div className="aegis-markdown-table-wrap"><table>{children}</table></div>,
+          table: ({ children }) => <div className="aegis-markdown-table-wrap" tabIndex={0} role="region" aria-label="Response table"><table>{children}</table></div>,
           thead: ({ children }) => <thead>{children}</thead>,
           tbody: ({ children }) => <tbody>{children}</tbody>,
           tr: ({ children }) => <tr>{children}</tr>,

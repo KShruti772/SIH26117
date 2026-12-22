@@ -208,7 +208,8 @@ class TestHitlDatabaseAuditFoundation(unittest.TestCase):
         expected_actions = {
             "DOCUMENT_APPROVAL",
             "SANDBOX_EXECUTION_APPROVAL",
-            "CRITICAL_ACTION_APPROVAL"
+            "CRITICAL_ACTION_APPROVAL",
+            "ACCESS_REQUEST"
         }
 
         actual_actions = {a.value for a in ApprovalActionType}

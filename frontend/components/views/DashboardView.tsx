@@ -2,6 +2,7 @@
 
 import React from "react";
 import {
+  Alert,
   Button,
   Card,
   Col,
@@ -22,6 +23,7 @@ import {
   ThunderboltOutlined
 } from "@ant-design/icons";
 import type { AuditLog } from "../../lib/api/audit";
+import type { SystemHealthResponse } from "../../lib/api/health";
 
 interface DashboardViewProps {
   username?: string;
@@ -29,8 +31,17 @@ interface DashboardViewProps {
   activeModelName: string;
   documentCount: number;
   documentsLoading: boolean;
+  documentsError: string | null;
   conversationCount: number;
   conversationsLoading: boolean;
+  conversationsError: string | null;
+  modelsLoading: boolean;
+  modelsError: string | null;
+  health: SystemHealthResponse | null;
+  healthLoading: boolean;
+  healthError: string | null;
+  activityLoading: boolean;
+  activityError: string | null;
   recentLogs: AuditLog[];
   onNavigate: (tab: "chat" | "documents" | "rag" | "models" | "sandbox" | "approvals" | "audit" | "access" | "settings" | "about") => void;
   onNewConversation: () => void;
@@ -44,7 +55,7 @@ export default function DashboardView(props: DashboardViewProps) {
       dataIndex: "timestamp",
       width: 105,
       render: (value: string) => (
-        <Typography.Text type="secondary" className="font-mono text-[11px]">
+        <Typography.Text type="secondary" className="font-mono text-xs">
           {new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
         </Typography.Text>
       )
@@ -73,7 +84,7 @@ export default function DashboardView(props: DashboardViewProps) {
       dataIndex: "status",
       align: "right" as const,
       render: (value: string) => (
-        <Tag color={value === "success" ? "success" : "error"} className="font-mono text-[10px] font-bold">
+        <Tag color={value === "success" ? "success" : "error"} className="text-xs font-medium">
           {value.toUpperCase()}
         </Tag>
       )
@@ -84,93 +95,90 @@ export default function DashboardView(props: DashboardViewProps) {
   const convSuffix = props.conversationCount === 1 ? "conversation" : "conversations";
 
   return (
-    <div className="aegis-view-stack space-y-6">
+    <div className="aegis-view-stack" style={{ gap: "var(--space-8)" }}>
       {/* View Header */}
       <section className="aegis-view-heading">
         <div>
           <Typography.Title level={2} className="!mb-1">
-            Good to see you, {props.username || "Operator"}
+            Dashboard
           </Typography.Title>
           <Typography.Paragraph className="!mb-0 text-slate-400 text-sm">
-            Monitor your local AI workspace, knowledge assets, and security posture from one place.
+            Review documents, conversations and reported runtime status.
           </Typography.Paragraph>
         </div>
         <Space wrap>
-          <Tag color="blue">LOCAL INFERENCE</Tag>
-          <Tag color="cyan">AIR-GAPPED</Tag>
-          <Tag color="success">RBAC ENABLED</Tag>
+          <Tag color={props.health?.services.ai_runtime === "healthy" && !props.healthError && !props.healthLoading ? "success" : "default"}>
+            {props.healthLoading ? "CHECKING RUNTIME" : props.healthError || !props.health?.services.ai_runtime ? "RUNTIME UNKNOWN" : props.health.services.ai_runtime === "healthy" ? "RUNTIME ONLINE" : "RUNTIME DEGRADED"}
+          </Tag>
+          <Tag>{props.role || "Role not reported"}</Tag>
         </Space>
       </section>
 
       {/* 4 Real Metric Cards */}
-      <Row gutter={[16, 16]}>
+      <Row gutter={[24, 24]}>
         <Col xs={24} sm={12} xl={6}>
-          <Card className="aegis-stat-card">
+          <Card className="aegis-stat-card" style={{ height: "100%", borderColor: "var(--card-border)", background: "var(--panel-bg)" }}>
             <Space className="mb-1">
               <RobotOutlined className="text-blue-400" />
-              <Typography.Text type="secondary" className="text-xs uppercase font-bold tracking-wider">
+              <Typography.Text type="secondary" className="text-sm font-medium">
                 ACTIVE MODEL
               </Typography.Text>
             </Space>
-            <Typography.Title level={4} className="!mb-2 !text-slate-100 font-mono truncate" title={props.activeModelName}>
+            {props.modelsLoading ? <Typography.Text role="status">Loading model…</Typography.Text> : props.modelsError ? <Alert type="error" showIcon title="Model unavailable" description={props.modelsError} /> : <Typography.Title level={4} className="!mb-2 !text-slate-100 font-mono break-words" style={{ overflowWrap: "anywhere" }} title={props.activeModelName}>
               {props.activeModelName || "No active model"}
-            </Typography.Title>
-            <Tag color="blue" className="font-mono text-[10px]">LOCAL OLLAMA</Tag>
+            </Typography.Title>}
           </Card>
         </Col>
 
         <Col xs={24} sm={12} xl={6}>
-          <Card className="aegis-stat-card">
+          <Card className="aegis-stat-card" style={{ height: "100%", borderColor: "var(--card-border)", background: "var(--panel-bg)" }}>
             <Space className="mb-1">
               <DatabaseOutlined className="text-indigo-400" />
-              <Typography.Text type="secondary" className="text-xs uppercase font-bold tracking-wider">
+              <Typography.Text type="secondary" className="text-sm font-medium">
                 KNOWLEDGE BASE
               </Typography.Text>
             </Space>
-            <Statistic
+            {props.documentsLoading ? <Typography.Text role="status">Loading documents…</Typography.Text> : props.documentsError ? <Alert type="error" showIcon title="Documents unavailable" description={props.documentsError} /> : <Statistic
               value={props.documentCount}
               loading={props.documentsLoading}
               suffix={<span className="text-xs text-slate-400 font-normal font-sans ml-1">{docSuffix}</span>}
-            />
-            <Tag color="success" className="font-mono text-[10px]">INDEXED</Tag>
+            />}
           </Card>
         </Col>
 
         <Col xs={24} sm={12} xl={6}>
-          <Card className="aegis-stat-card">
+          <Card className="aegis-stat-card" style={{ height: "100%", borderColor: "var(--card-border)", background: "var(--panel-bg)" }}>
             <Space className="mb-1">
               <MessageOutlined className="text-emerald-400" />
-              <Typography.Text type="secondary" className="text-xs uppercase font-bold tracking-wider">
+              <Typography.Text type="secondary" className="text-sm font-medium">
                 CONVERSATIONS
               </Typography.Text>
             </Space>
-            <Statistic
+            {props.conversationsLoading ? <Typography.Text role="status">Loading conversations…</Typography.Text> : props.conversationsError ? <Alert type="error" showIcon title="Conversations unavailable" description={props.conversationsError} /> : <Statistic
               value={props.conversationCount}
               loading={props.conversationsLoading}
               suffix={<span className="text-xs text-slate-400 font-normal font-sans ml-1">{convSuffix}</span>}
-            />
-            <Tag color="blue" className="font-mono text-[10px]">PERSISTED</Tag>
+            />}
           </Card>
         </Col>
 
         <Col xs={24} sm={12} xl={6}>
-          <Card className="aegis-stat-card">
+          <Card className="aegis-stat-card" style={{ height: "100%", borderColor: "var(--card-border)", background: "var(--panel-bg)" }}>
             <Space className="mb-1">
               <SafetyCertificateOutlined className="text-emerald-400" />
-              <Typography.Text type="secondary" className="text-xs uppercase font-bold tracking-wider">
-                SECURITY
+              <Typography.Text type="secondary" className="text-sm font-medium">
+                AUDIT STATUS
               </Typography.Text>
             </Space>
-            <Typography.Title level={3} className="!mb-2 !text-[#66cba9] font-bold">
-              SECURE
-            </Typography.Title>
-            <Tag color="success" className="font-mono text-[10px]">AUDIT ENABLED</Tag>
+            {props.healthLoading ? <Typography.Text role="status">Checking audit service…</Typography.Text> : props.healthError ? <Alert type="error" showIcon title="System health unavailable" description={props.healthError} /> : <Tag color={props.health?.services.audit_ledger === "active" ? "success" : "default"}>
+              {props.health?.services.audit_ledger === "active" ? "AUDIT ACTIVE" : props.health?.services.audit_ledger === "inactive" ? "AUDIT INACTIVE" : "AUDIT STATUS UNKNOWN"}
+            </Tag>}
           </Card>
         </Col>
       </Row>
 
       {/* Main Panels */}
-      <Row gutter={[16, 16]}>
+      <Row gutter={[24, 24]}>
         <Col xs={24} xl={15}>
           <Card
             title={
@@ -186,23 +194,23 @@ export default function DashboardView(props: DashboardViewProps) {
             }
             className="aegis-panel-card"
           >
-            {props.latestMessage ? (
-              <div className="aegis-dashboard-preview p-4 bg-[#080d1a] border border-slate-800 rounded-xl space-y-2">
-                <Typography.Text type="secondary" className="text-[11px] font-bold uppercase tracking-wider block text-slate-400">
+            {props.conversationsLoading ? <Typography.Text role="status">Loading conversation activity…</Typography.Text> : props.conversationsError ? <Alert type="error" showIcon title="Conversation activity unavailable" description={props.conversationsError} /> : props.latestMessage ? (
+              <div className="aegis-dashboard-preview space-y-3" style={{ padding: "var(--space-6)", background: "var(--element-bg)", border: "1px solid var(--card-border)", borderRadius: "var(--radius-md)", overflowWrap: "anywhere" }}>
+                <Typography.Text type="secondary" className="text-sm font-medium block text-slate-400">
                   LATEST CONVERSATION
                 </Typography.Text>
                 <Typography.Paragraph ellipsis={{ rows: 3, expandable: true }} className="!mb-2 text-slate-200 text-sm">
                   {props.latestMessage.content}
                 </Typography.Paragraph>
                 {props.latestMessage.sourceCount ? (
-                  <Tag color="success">Grounded on {props.latestMessage.sourceCount} sources</Tag>
+                  <Tag color="success">{props.latestMessage.sourceCount} source references attached</Tag>
                 ) : (
                   <Tag>General reasoning</Tag>
                 )}
               </div>
             ) : (
               <Empty
-                description="Start a secure local conversation to begin."
+                description={props.conversationCount ? "Open the assistant to view your conversations." : "Start a conversation to begin."}
                 image={Empty.PRESENTED_IMAGE_SIMPLE}
               >
                 <Button onClick={props.onNewConversation}>Create conversation</Button>
@@ -225,35 +233,35 @@ export default function DashboardView(props: DashboardViewProps) {
               <Button
                 icon={<SafetyCertificateOutlined />}
                 onClick={() => props.onNavigate("approvals")}
-                className="h-12 flex items-center justify-start text-xs border-amber-500/30 text-amber-300 hover:border-amber-400"
+                style={{ minHeight: 48, height: "auto", whiteSpace: "normal", textAlign: "left" }} className="flex items-center justify-start text-sm"
               >
                 Human Approvals
               </Button>
               <Button
                 icon={<FileTextOutlined />}
                 onClick={() => props.onNavigate("documents")}
-                className="h-12 flex items-center justify-start text-xs"
+                style={{ minHeight: 48, height: "auto", whiteSpace: "normal", textAlign: "left" }} className="flex items-center justify-start text-sm"
               >
                 Upload document
               </Button>
               <Button
                 icon={<MessageOutlined />}
                 onClick={props.onNewConversation}
-                className="h-12 flex items-center justify-start text-xs"
+                style={{ minHeight: 48, height: "auto", whiteSpace: "normal", textAlign: "left" }} className="flex items-center justify-start text-sm"
               >
                 New conversation
               </Button>
               <Button
                 icon={<DatabaseOutlined />}
                 onClick={() => props.onNavigate("rag")}
-                className="h-12 flex items-center justify-start text-xs"
+                style={{ minHeight: 48, height: "auto", whiteSpace: "normal", textAlign: "left" }} className="flex items-center justify-start text-sm"
               >
                 Query knowledge
               </Button>
               <Button
                 icon={<RobotOutlined />}
                 onClick={() => props.onNavigate("models")}
-                className="h-12 flex items-center justify-start text-xs col-span-2 sm:col-span-1"
+                style={{ minHeight: 48, height: "auto", whiteSpace: "normal", textAlign: "left" }} className="flex items-center justify-start text-sm col-span-2 sm:col-span-1"
               >
                 Manage models
               </Button>
@@ -273,22 +281,23 @@ export default function DashboardView(props: DashboardViewProps) {
             }
             className="aegis-panel-card"
           >
-            <Table
+            {props.role !== "admin" ? <Alert type="info" showIcon title="System activity requires administrator access." /> : props.activityError ? <Alert type="error" showIcon title="System activity unavailable" description={props.activityError} /> : <Table
               rowKey="id"
               size="middle"
               pagination={false}
               scroll={{ x: 650 }}
               columns={columns}
               dataSource={props.recentLogs}
+              loading={props.activityLoading}
               locale={{
                 emptyText: (
                   <Empty
                     image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description="No recorded activity yet."
+                    description={props.activityLoading ? "Loading system activity…" : "No recorded activity yet."}
                   />
                 )
               }}
-            />
+            />}
           </Card>
         </Col>
       </Row>

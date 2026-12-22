@@ -30,6 +30,7 @@ import {
   UserOutlined,
   UserSwitchOutlined
 } from "@ant-design/icons";
+import { env } from "../../lib/config/env";
 import { useAuth } from "../providers/AuthProvider";
 import { authApi, Department } from "../../lib/api/auth";
 
@@ -167,7 +168,7 @@ export default function SettingsView(props: SettingsViewProps) {
     props.setPasswordForm({ ...props.passwordForm, [key]: value });
 
   const policies = [
-    "Local inference only",
+    "Organisation-managed inference",
     "Multi-tenant document access control",
     "Secure document deduplication (Hash match != access granted)",
     "Pre-retrieval vector filtering",
@@ -205,7 +206,7 @@ export default function SettingsView(props: SettingsViewProps) {
       dataIndex: "is_active",
       key: "is_active",
       render: (v: boolean) => (
-        <Tag color={v ? "success" : "error"} className="text-[10px] font-bold">
+        <Tag color={v ? "success" : "error"} className="text-xs font-bold">
           {v ? "ACTIVE" : "INACTIVE"}
         </Tag>
       )
@@ -227,8 +228,8 @@ export default function SettingsView(props: SettingsViewProps) {
   ];
 
   return (
-    <div className="aegis-view-stack space-y-6">
-      <section className="aegis-view-heading flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
+    <div className="aegis-view-stack" style={{ gap: "var(--space-8)", overflowWrap: "anywhere" }}>
+      <section className="aegis-view-heading flex flex-wrap items-center justify-between gap-4 border-b border-[var(--card-border)] pb-4">
         <div>
           <Typography.Title level={2} className="!mb-1 !text-slate-100">
             System & Enterprise Settings
@@ -237,22 +238,22 @@ export default function SettingsView(props: SettingsViewProps) {
             Review security policies, account credentials, and enterprise department access control.
           </Typography.Paragraph>
         </div>
-        <Tag color="success" className="font-mono font-bold px-3 py-1">
-          POLICIES ENFORCED
+        <Tag color="default" className="font-mono font-bold px-3 py-1">
+          DEPLOYMENT-DEPENDENT CONTROLS
         </Tag>
       </section>
 
       {/* User Profile Summary */}
-      <Card className="aegis-panel-card bg-[#080d1a] border-slate-800">
+      <Card className="aegis-panel-card bg-[var(--element-bg)] border-slate-800">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center space-x-3">
             <div className="h-10 w-10 rounded-full bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-blue-400">
               <UserOutlined className="text-lg" />
             </div>
             <div>
-              <div className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <div className="text-sm font-bold text-slate-100 flex flex-wrap items-center gap-2">
                 <span>{user?.username || "Authenticated User"}</span>
-                <Tag color={user?.role === "admin" ? "magenta" : "blue"} className="font-mono text-[10px] font-bold uppercase">
+                <Tag color={user?.role === "admin" ? "magenta" : "blue"} className="font-mono text-xs font-bold uppercase">
                   {user?.role || "user"}
                 </Tag>
               </div>
@@ -266,7 +267,7 @@ export default function SettingsView(props: SettingsViewProps) {
             </div>
           </div>
           <div className="text-xs text-slate-500 font-mono">
-            Node ID: AEGIS-NODE-01 · Sovereign Mode
+            Organisation-managed workspace
           </div>
         </div>
       </Card>
@@ -291,7 +292,7 @@ export default function SettingsView(props: SettingsViewProps) {
               </Button>
             </div>
           }
-          className="aegis-panel-card bg-[#080d1a] border-slate-800"
+          className="aegis-panel-card bg-[var(--element-bg)] border-slate-800"
         >
           <Row gutter={[20, 20]}>
             <Col xs={24} lg={16}>
@@ -310,13 +311,13 @@ export default function SettingsView(props: SettingsViewProps) {
             </Col>
 
             <Col xs={24} lg={8}>
-              <div className="p-4 bg-[#050811] border border-slate-800 rounded-lg space-y-3">
+              <div className="p-4 bg-[var(--element-bg)] border border-slate-800 rounded-lg space-y-3">
                 <Typography.Text strong className="text-xs text-slate-200 block flex items-center gap-1.5">
                   <UserSwitchOutlined className="text-indigo-400" />
                   Assign User to Department
                 </Typography.Text>
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Username</label>
+                  <label className="block text-xs text-slate-400 mb-1">Username</label>
                   <Input
                     placeholder="e.g. operator_john"
                     value={assignUsername}
@@ -324,7 +325,7 @@ export default function SettingsView(props: SettingsViewProps) {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Target Department</label>
+                  <label className="block text-xs text-slate-400 mb-1">Target Department</label>
                   <Select
                     placeholder="Select Department"
                     value={assignDeptId}
@@ -352,7 +353,7 @@ export default function SettingsView(props: SettingsViewProps) {
       )}
 
       {/* Account Security & Node Configuration */}
-      <Row gutter={[16, 16]}>
+      <Row gutter={[24, 24]}>
         <Col xs={24} xl={12}>
           <Card title={<><LockOutlined /> Account security</>} className="aegis-panel-card">
             <Form layout="vertical" requiredMark={false} onFinish={props.onSubmit}>
@@ -400,16 +401,16 @@ export default function SettingsView(props: SettingsViewProps) {
         </Col>
 
         <Col xs={24} xl={12}>
-          <Card title={<><SettingOutlined /> Local node configuration</>} className="aegis-panel-card">
+          <Card title={<><SettingOutlined /> Deployment architecture</>} className="aegis-panel-card">
             <Descriptions
               column={1}
               size="small"
               items={[
-                { key: "api", label: "API endpoint", children: "http://127.0.0.1:8000" },
-                { key: "vector", label: "Vector database", children: "ChromaDB · data/chroma_db (Pre-filtered)" },
-                { key: "audit", label: "Audit ledger", children: "SQLite append-only (HMAC-SHA256)" },
-                { key: "runtime", label: "Model runtime", children: "Ollama Engine · port 11434" },
-                { key: "access", label: "Access Control", children: "Strict Multi-Department ACL & Secure Deduplication" }
+                { key: "api", label: "API endpoint", children: env.apiUrl },
+                { key: "vector", label: "Vector database", children: "ChromaDB integration; storage configuration is managed by the backend" },
+                { key: "audit", label: "Audit ledger", children: "Audit ledger integration; integrity is not checked by this screen" },
+                { key: "runtime", label: "Model runtime", children: "Configured backend inference runtime" },
+                { key: "access", label: "Access Control", children: "Backend-managed authorization and document access" }
               ]}
             />
           </Card>
@@ -421,13 +422,13 @@ export default function SettingsView(props: SettingsViewProps) {
               {policies.map((policy) => (
                 <div
                   key={policy}
-                  className="flex items-center justify-between gap-4 rounded-lg border border-slate-800 p-4 bg-[#050811]"
+                  className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-slate-800 p-4 bg-[var(--element-bg)]"
                 >
                   <div>
                     <Typography.Text strong className="text-slate-200">{policy}</Typography.Text>
-                    <div className="mt-1 text-xs text-slate-400">Enforced by the local AEGIS backend engine.</div>
+                    <div className="mt-1 text-xs text-slate-400">Architecture capability; runtime enforcement is not verified here.</div>
                   </div>
-                  <Switch checked disabled checkedChildren="ON" unCheckedChildren="OFF" />
+                  <Tag color="default">Not verified here</Tag>
                 </div>
               ))}
             </div>
@@ -437,7 +438,7 @@ export default function SettingsView(props: SettingsViewProps) {
         <Col span={24}>
           <Card title={<><DatabaseOutlined /> Data residency & Sovereignty</>} className="aegis-panel-card">
             <Typography.Paragraph className="!mb-0 text-slate-300">
-              Inference, documents, embeddings, audit data, and sandbox activity are processed entirely on-premise. All document access decisions are enforced before vector search execution to prevent cross-department data leakage.
+              AEGIS is designed for organisation-managed deployment. Processing locations and network isolation depend on backend and deployment configuration. This screen does not verify data residency or security-control enforcement.
             </Typography.Paragraph>
           </Card>
         </Col>

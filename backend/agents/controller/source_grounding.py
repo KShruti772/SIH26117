@@ -2,6 +2,15 @@ import re
 import logging
 from typing import Dict, Any, List, Optional, Tuple
 
+from backend.rag.evidence_validator import (
+    EvidenceValidator,
+    EvidenceState,
+    EvidenceItem,
+    ParameterStatus,
+    ParameterEvaluation,
+    EvidenceValidationReport
+)
+
 logger = logging.getLogger("aegis.source_grounding")
 
 # 5 strict epistemic categories + unavailable measurement tag
@@ -26,7 +35,9 @@ FORBIDDEN_APPROVAL_PATTERNS = [
     r"(?i)approval is hereby granted",
     r"(?i)continuous operation is authorized",
     r"(?i)continued operation is approved",
-    r"(?i)system is approved for operation"
+    r"(?i)system is approved for operation",
+    r"(?i)(?:this\s+)?(?:system|unit|equipment)?\s*is approved for (?:immediate\s+)?(?:restart|operation)",
+    r"(?i)approved for immediate restart"
 ]
 
 QUALITATIVE_INVENTION_PATTERNS = [
@@ -366,6 +377,23 @@ def validate_epistemic_rigor(document_text: str) -> Tuple[bool, List[str]]:
     if re.search(r"(?i)\[source_document_fact\][^\n]*(?:recommendation:|should replace|should clean|obtain current vibration)", document_text):
         violations.append("Violation 12: Maintenance recommendation mislabeled as [SOURCE_DOCUMENT_FACT].")
 
+    # Rule 13: Exceeded industrial parameter compliance claims
+    for param_key, pat_list in [
+        ("vibration", [r"vibration[^\n]*?within\s+limits", r"vibration[^\n]*?compliant", r"vibration[^\n]*?deviation\s*[:=]?\s*0%"]),
+        ("motor_current", [r"motor\s*current[^\n]*?within\s+limits", r"motor\s*current[^\n]*?compliant", r"current[^\n]*?within\s+limits"]),
+        ("bearing_temperature", [r"bearing\s*temp[^\n]*?within\s+limits", r"bearing\s*temperature[^\n]*?compliant"]),
+        ("basin_tds", [r"basin\s*tds[^\n]*?within\s+limits", r"tds[^\n]*?within\s+limits"])
+    ]:
+        param_exceeded = bool(
+            re.search(rf"\b{param_key}\b[^\n]*?(?:exceeds?|exceeded|>\s*\d|classification:\s*exceeds_limit)", text_lower)
+            or re.search(rf"(?:exceeds?|exceeded)[^\n]*?\b{param_key}\b", text_lower)
+        )
+        if param_exceeded:
+            for p in pat_list:
+                if re.search(p, text_lower):
+                    violations.append(f"Violation 13: Contradictory claim that {param_key} is within limits despite exceeding threshold.")
+                    break
+
     return len(violations) == 0, violations
 
 
@@ -432,3 +460,164 @@ def parse_markdown_to_content_blocks(draft_text: str) -> Tuple[str, List[Dict[st
         content_blocks.append({"type": "paragraph", "text": draft_text})
 
     return title, content_blocks
+
+
+def verify_generated_artifact(
+    artifact_path: str,
+    analysis_result: Optional[Any] = None,
+    format_type: str = "pdf",
+    source_chunks: Optional[List[Any]] = None,
+    current_user: Optional[Any] = None
+) -> Tuple[bool, List[str]]:
+    """
+    Physical artifact verification engine.
+    Re-reads the generated deliverable file from disk using native format parsers
+    (fitz for PDF, python-docx for DOCX, openpyxl for XLSX), extracts all text,
+    and proves:
+    1. Physical file existence and non-zero size.
+    2. File is NOT an identical verbatim copy/echo of the raw source test document.
+    3. Document contains deterministic calculations, deviations, and limit states.
+    4. Unavailable measurements are explicitly reported as UNAVAILABLE.
+    5. Sensitive/exceeded approval notes contain mandatory HUMAN APPROVAL REQUIRED notice.
+    6. Conforms strictly to epistemic rigor criteria.
+    """
+    import os
+    from backend.security.audit import AuditLogger
+
+    user_id = getattr(current_user, "id", None) if not isinstance(current_user, dict) else current_user.get("id")
+    username = getattr(current_user, "username", None) if not isinstance(current_user, dict) else current_user.get("username")
+    role = getattr(current_user, "role", "user") if not isinstance(current_user, dict) else current_user.get("role", "user")
+    filename = os.path.basename(artifact_path)
+
+    AuditLogger.log_event(
+        action="ARTIFACT_VERIFICATION_STARTED",
+        component="agents.source_grounding",
+        status="success",
+        user_id=user_id,
+        username=username,
+        role=role,
+        resource=filename,
+        metadata={
+            "artifact_path": artifact_path,
+            "format": format_type
+        }
+    )
+
+    violations = []
+
+    # 1. File existence & size check
+    if not os.path.exists(artifact_path) or os.path.getsize(artifact_path) == 0:
+        violations.append(f"Physical deliverable file missing or empty at {artifact_path}")
+        AuditLogger.log_event(
+            action="ARTIFACT_VERIFICATION_FAILED",
+            component="agents.source_grounding",
+            status="failure",
+            user_id=user_id,
+            username=username,
+            role=role,
+            resource=filename,
+            metadata={"error": "File missing or empty", "artifact_path": artifact_path}
+        )
+        return False, violations
+
+    # 2. Extract content from generated file
+    extracted_text = ""
+    clean_fmt = format_type.lower().strip()
+    try:
+        if clean_fmt == "pdf" or artifact_path.endswith(".pdf"):
+            import fitz
+            doc = fitz.open(artifact_path)
+            pages_text = [page.get_text() for page in doc]
+            extracted_text = "\n".join(pages_text)
+            doc.close()
+        elif clean_fmt in ("docx", "word", "doc") or artifact_path.endswith(".docx"):
+            import docx
+            doc = docx.Document(artifact_path)
+            p_texts = [p.text for p in doc.paragraphs]
+            t_texts = [" | ".join(c.text for c in row.cells) for t in doc.tables for row in t.rows]
+            extracted_text = "\n".join(p_texts + t_texts)
+        elif clean_fmt in ("xlsx", "excel", "spreadsheet") or artifact_path.endswith(".xlsx"):
+            import openpyxl
+            wb = openpyxl.load_workbook(artifact_path)
+            cell_texts = [str(c.value or "") for ws in wb.worksheets for row in ws.iter_rows() for c in row if c.value]
+            extracted_text = "\n".join(cell_texts)
+        else:
+            with open(artifact_path, "r", encoding="utf-8", errors="ignore") as f:
+                extracted_text = f.read()
+    except Exception as e:
+        violations.append(f"Failed to parse and re-read generated deliverable file: {e}")
+        AuditLogger.log_event(
+            action="ARTIFACT_VERIFICATION_FAILED",
+            component="agents.source_grounding",
+            status="failure",
+            user_id=user_id,
+            username=username,
+            role=role,
+            resource=filename,
+            metadata={"error": str(e), "artifact_path": artifact_path}
+        )
+        return False, violations
+
+    if not extracted_text.strip():
+        violations.append("Extracted text from generated deliverable is empty.")
+        return False, violations
+
+    text_lower = extracted_text.lower()
+
+    # 3. Source-copy guard: verify document is not merely echoing raw source text
+    if source_chunks and isinstance(source_chunks, list):
+        raw_source_text = " ".join(c.get("text", "") if isinstance(c, dict) else str(c) for c in source_chunks).lower()
+        if len(raw_source_text) > 100:
+            # Check if extracted text lacks analytical sections and is almost identical to raw source
+            has_analytical_headers = any(h in text_lower for h in ["executive summary", "evidence availability", "engineering analysis", "deterministic", "human review"])
+            if not has_analytical_headers:
+                violations.append("Generated deliverable failed analytical structure requirement (source text copied without analytical synthesis).")
+
+    # 4. Check analysis result parameters if provided
+    if analysis_result:
+        calcs = getattr(analysis_result, "calculated_parameters", {}) or {}
+        for p_name, c_info in calcs.items():
+            classification = c_info.get("classification")
+            p_display = p_name.replace("_", " ")
+
+            if classification == "EXCEEDS_LIMIT":
+                # Must contain the exceeded status or limit indicator in the deliverable
+                delta_val = c_info.get("delta")
+                if delta_val is not None:
+                    delta_str = f"{abs(delta_val):.1f}"
+                    if delta_str not in extracted_text and f"{p_name}" not in text_lower and f"{p_display}" not in text_lower:
+                        violations.append(f"Calculated deviation for exceeded parameter '{p_name}' not reflected in deliverable text.")
+            elif classification == "UNAVAILABLE":
+                # Must state unavailable / not measured / calculation not possible
+                if f"{p_name}" in text_lower or f"{p_display}" in text_lower:
+                    if not any(w in text_lower for w in ["unavailable", "not measured", "absent", "not possible", "not calculated"]):
+                        violations.append(f"Unavailable parameter '{p_name}' is not marked as UNAVAILABLE in deliverable.")
+
+        # Check HITL requirement
+        if getattr(analysis_result, "requires_hitl", False):
+            if "human approval required" not in text_lower:
+                violations.append("Mandatory 'HUMAN APPROVAL REQUIRED' notice missing from deliverable.")
+
+    # 5. Check epistemic rigor
+    is_epistemic_valid, ep_violations = validate_epistemic_rigor(extracted_text)
+    if not is_epistemic_valid:
+        violations.extend(ep_violations)
+
+    is_valid = len(violations) == 0
+
+    AuditLogger.log_event(
+        action="ARTIFACT_VERIFIED" if is_valid else "ARTIFACT_VERIFICATION_FAILED",
+        component="agents.source_grounding",
+        status="success" if is_valid else "failure",
+        user_id=user_id,
+        username=username,
+        role=role,
+        resource=filename,
+        metadata={
+            "artifact_path": artifact_path,
+            "artifact_verified": is_valid,
+            "verification_errors": "; ".join(violations)[:250] if violations else None
+        }
+    )
+
+    return is_valid, violations

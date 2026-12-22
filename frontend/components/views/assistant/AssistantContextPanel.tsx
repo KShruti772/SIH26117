@@ -21,48 +21,32 @@ export default function AssistantContextPanel({
   onOpenDocuments,
   onOpenModels,
 }: AssistantContextPanelProps) {
-  const document = documents[0];
   const modelName = currentModel?.display_name || currentModel?.model_id;
-  const pageCount = document?.pages ?? document?.page_count;
-  const chunkCount = document?.chunk_count ?? document?.chunks;
 
   return (
-    <aside className="aegis-assistant-context lg:col-span-2" aria-label="Conversation context">
-      <section className="aegis-assistant-context-section">
+    <aside className="aegis-assistant-context" aria-label="Workspace resources">
+      <section className="aegis-assistant-context-section" style={{ padding: "var(--space-5)", background: "var(--panel-bg)", borderColor: "var(--card-border)", borderRadius: "var(--radius-lg)" }}>
         <div className="aegis-assistant-context-heading">
           <Database className="h-4 w-4 text-indigo-400" />
-          <h2>Context</h2>
+          <h2 style={{ fontSize: "var(--font-size-secondary)" }}>Workspace documents</h2>
         </div>
 
-        {document ? (
-          <details>
-            <summary>
-              <span className="truncate" title={document.filename}>{document.filename}</span>
-              {document.status && <span className="aegis-technical-metadata">{document.status}</span>}
-            </summary>
-            <div className="aegis-assistant-context-details">
-              {pageCount != null && <span>Pages <strong>{pageCount}</strong></span>}
-              {chunkCount != null && <span>Chunks <strong>{chunkCount}</strong></span>}
-              {documents.length > 1 && <span>{documents.length - 1} additional authorized document{documents.length === 2 ? "" : "s"}</span>}
-            </div>
-          </details>
-        ) : (
-          <div className="space-y-2">
-            <p className="aegis-secondary-copy">No authorized documents available.</p>
-            <Button variant="ghost" onClick={onOpenDocuments} className="px-0">Open documents</Button>
-          </div>
-        )}
+        <div className="space-y-2">
+          <p className="aegis-secondary-copy">{documents.length ? `${documents.length} authorized document${documents.length === 1 ? "" : "s"} available.` : "No authorized documents available."}</p>
+          <p className="aegis-secondary-copy">Availability does not establish support for an answer. Inspect sources attached to the response.</p>
+          <Button variant="ghost" onClick={onOpenDocuments} className="px-0">Open documents</Button>
+        </div>
       </section>
 
-      <section className="aegis-assistant-context-section">
+      <section className="aegis-assistant-context-section" style={{ padding: "var(--space-5)", background: "var(--panel-bg)", borderColor: "var(--card-border)", borderRadius: "var(--radius-lg)" }}>
         <div className="aegis-assistant-context-heading">
           <Cpu className="h-4 w-4 text-blue-400" />
-          <h2>Model</h2>
+          <h2 style={{ fontSize: "var(--font-size-secondary)" }}>Model</h2>
         </div>
         {modelName ? (
           <div className="space-y-2">
             <p className="aegis-assistant-model-name" title={modelName}>{modelName}</p>
-            <p className="aegis-secondary-copy">Active local model</p>
+            <p className="aegis-secondary-copy">Active model reported by backend</p>
           </div>
         ) : (
           <p className="aegis-secondary-copy">No active model reported by runtime.</p>

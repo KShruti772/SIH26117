@@ -171,21 +171,21 @@ export default function SandboxView({
   };
 
   return (
-    <div className="aegis-view-stack space-y-6">
+    <div className="aegis-view-stack" style={{ gap: "var(--space-8)", overflowWrap: "anywhere" }}>
       {/* Top Header */}
       <section className="aegis-view-heading flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
           <Typography.Title level={2} className="!mb-1">
-            Isolated Code Sandbox
+            Code Sandbox
           </Typography.Title>
           <Typography.Paragraph className="!mb-0 text-slate-400 text-sm">
-            Execute Python scripts in an isolated, resource-constrained subprocess environment with strict RBAC isolation.
+            Execute Python scripts through the configured backend sandbox. Access is controlled by the backend; filesystem and network containment depend on deployment configuration.
           </Typography.Paragraph>
         </div>
         <Space wrap>
-          <Tag color="cyan">SUBPROCESS ISOLATION</Tag>
-          <Tag color="blue">LOCAL CPU ONLY</Tag>
-          <Tag color="success">ZERO CLOUD CALLS</Tag>
+          <Tag color="cyan">BACKEND EXECUTION</Tag>
+          <Tag color="blue">CONFIGURED RUNTIME</Tag>
+          <Tag color="default">ISOLATION NOT VERIFIED HERE</Tag>
         </Space>
       </section>
 
@@ -243,7 +243,7 @@ export default function SandboxView({
               title={
                 <Space>
                   <CodeOutlined />
-                  <span className="font-bold uppercase tracking-wider text-xs">PYTHON 3 SCRIPT</span>
+                  <span className="font-semibold text-xs">PYTHON 3 SCRIPT</span>
                 </Space>
               }
               extra={
@@ -267,8 +267,8 @@ export default function SandboxView({
               }
             >
               {/* Editor Textarea */}
-              <div className="flex-1 flex flex-col bg-[#050811] rounded-xl border border-slate-800/80 overflow-hidden mb-4">
-                <div className="flex items-center justify-between px-4 py-2 bg-[#090e1a] border-b border-slate-800/80 text-xs text-slate-400 font-mono">
+              <div className="flex-1 flex flex-col bg-[var(--element-bg)] rounded-xl border border-[var(--card-border)] overflow-hidden mb-4">
+                <div className="flex items-center justify-between px-4 py-2 bg-[var(--element-bg)] border-b border-[var(--card-border)] text-xs text-slate-400 font-mono">
                   <Space size="small">
                     <Badge status="processing" color="#3b82f6" />
                     <span className="text-slate-300 font-bold">script.py</span>
@@ -279,7 +279,7 @@ export default function SandboxView({
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
                   disabled={executing}
-                  placeholder="# Write Python code to execute in the secure sandbox...&#10;print('Hello Aegis!')"
+                  placeholder="# Write Python code to execute in the Python execution workspace...&#10;print('Hello Aegis!')"
                   className="flex-1 w-full p-4 bg-transparent text-slate-100 placeholder-slate-600 font-mono text-[13px] leading-relaxed resize-none focus:outline-none border-none min-h-[320px]"
                   rows={16}
                   spellCheck={false}
@@ -287,9 +287,9 @@ export default function SandboxView({
               </div>
 
               {/* Run Code Action Bar */}
-              <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--card-border)]">
                 <span className="text-xs text-slate-400">
-                  Environment: <span className="font-mono text-slate-200">Python 3.12 (Local)</span>
+                  Environment: <span className="font-mono text-slate-200">Backend Python runtime</span>
                 </span>
                 <Button
                   type="primary"
@@ -298,7 +298,7 @@ export default function SandboxView({
                   loading={executing}
                   disabled={executing || !code.trim()}
                   onClick={onExecute}
-                  className="px-6 font-bold shadow-lg shadow-blue-500/10"
+                  className="px-6 font-bold "
                 >
                   Run Code
                 </Button>
@@ -314,7 +314,7 @@ export default function SandboxView({
               title={
                 <Space>
                   <ClockCircleOutlined />
-                  <span className="font-bold uppercase tracking-wider text-xs">EXECUTION RESULT</span>
+                  <span className="font-semibold text-xs">EXECUTION RESULT</span>
                 </Space>
               }
               extra={
@@ -326,21 +326,21 @@ export default function SandboxView({
               }
             >
               {/* Top Metadata Metrics Section */}
-              <div className="grid grid-cols-3 gap-3 p-3.5 bg-[#080d1a] border border-slate-800/80 rounded-xl mb-4 text-xs font-mono">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-xl mb-4 text-xs font-mono">
                 <div>
-                  <span className="text-slate-400 block text-[11px] font-sans">Status</span>
+                  <span className="text-slate-400 block text-xs font-sans">Status</span>
                   <span className={`text-sm font-bold ${response ? (response.success ? "text-emerald-400" : "text-rose-400") : "text-slate-500"}`}>
                     {response ? (response.success ? "SUCCESS" : "FAILED") : error ? "ERROR" : "IDLE"}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-[11px] font-sans">Execution time</span>
+                  <span className="text-slate-400 block text-xs font-sans">Execution time</span>
                   <span className="text-sm font-bold text-slate-200">
                     {response?.duration_ms != null ? `${response.duration_ms} ms` : "—"}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-400 block text-[11px] font-sans">Exit code</span>
+                  <span className="text-slate-400 block text-xs font-sans">Exit code</span>
                   <span className={`text-sm font-bold ${response ? (response.exit_code === 0 ? "text-emerald-400" : "text-rose-400") : "text-slate-500"}`}>
                     {response?.exit_code != null ? response.exit_code : "—"}
                   </span>
@@ -357,7 +357,7 @@ export default function SandboxView({
                     <div>
                       <p className="mb-1">{error}</p>
                       <Typography.Text type="secondary" className="text-xs font-mono">
-                        Host: http://127.0.0.1:8000
+                        Host: configured backend
                       </Typography.Text>
                     </div>
                   }
@@ -367,17 +367,17 @@ export default function SandboxView({
 
               {/* Output Stream Areas */}
               {executing ? (
-                <div className="flex-1 flex flex-col items-center justify-center p-12 bg-[#050811] rounded-xl border border-slate-800 text-slate-400 space-y-3 min-h-[300px]">
+                <div className="flex-1 flex flex-col items-center justify-center p-12 bg-[var(--element-bg)] rounded-xl border border-slate-800 text-slate-400 space-y-3 min-h-[300px]">
                   <ReloadOutlined spin className="text-2xl text-blue-400" />
                   <span className="text-xs font-mono uppercase tracking-wider text-slate-300">
-                    Executing in isolated subprocess...
+                    Waiting for backend execution...
                   </span>
-                  <span className="text-[11px] text-slate-500">
-                    Enforcing timeouts, output size limits, and system protection...
+                  <span className="text-xs text-slate-500">
+                    Waiting for backend execution results…
                   </span>
                 </div>
               ) : !response && !error ? (
-                <div className="flex-1 flex flex-col items-center justify-center p-12 bg-[#050811] rounded-xl border border-dashed border-slate-800 text-center min-h-[300px]">
+                <div className="flex-1 flex flex-col items-center justify-center p-12 bg-[var(--element-bg)] rounded-xl border border-dashed border-slate-800 text-center min-h-[300px]">
                   <Empty
                     image={Empty.PRESENTED_IMAGE_SIMPLE}
                     description="Click 'Run Code' to execute Python code and view execution output."
@@ -388,7 +388,7 @@ export default function SandboxView({
                   {/* OUTPUT Section (STDOUT) */}
                   <div className="flex flex-col flex-1 space-y-1.5">
                     <div className="flex justify-between items-center text-xs">
-                      <span className="font-bold text-slate-300 uppercase tracking-wider text-[11px]">
+                      <span className="font-bold text-slate-300 uppercase tracking-wider text-xs">
                         OUTPUT (STDOUT)
                       </span>
                       {response?.stdout && (
@@ -405,7 +405,7 @@ export default function SandboxView({
                         </Tooltip>
                       )}
                     </div>
-                    <pre className="flex-1 p-4 bg-[#050811] border border-slate-800/80 rounded-xl text-emerald-400 font-mono text-sm leading-relaxed overflow-auto whitespace-pre-wrap break-words min-h-[140px] max-h-[260px]">
+                    <pre className="flex-1 p-4 bg-[var(--element-bg)] border border-[var(--card-border)] rounded-xl text-emerald-400 font-mono text-sm leading-relaxed overflow-auto whitespace-pre-wrap break-words min-h-[140px] max-h-[260px]">
                       {response?.stdout ? response.stdout : <span className="text-slate-600 italic">None</span>}
                     </pre>
                   </div>
@@ -452,7 +452,7 @@ export default function SandboxView({
           title={
             <Space>
               <FileTextOutlined />
-              <span className="font-bold uppercase tracking-wider text-xs">Workspace Scripts & Files</span>
+              <span className="font-semibold text-xs">Workspace Scripts & Files</span>
             </Space>
           }
           extra={
@@ -585,7 +585,7 @@ export default function SandboxView({
           title={
             <Space>
               <HistoryOutlined />
-              <span className="font-bold uppercase tracking-wider text-xs">Real Execution Telemetry Records</span>
+              <span className="font-semibold text-xs">Real Execution Telemetry Records</span>
             </Space>
           }
           extra={
@@ -740,7 +740,7 @@ export default function SandboxView({
             <span>{previewFile?.lines_count || 0} lines · {previewFile?.file_size || 0} bytes</span>
             <span>SHA-256: {previewFile?.sha256_hash?.slice(0, 16)}...</span>
           </div>
-          <pre className="p-4 bg-[#050811] border border-slate-800 rounded-xl text-slate-100 font-mono text-xs overflow-auto max-h-[400px] whitespace-pre">
+          <pre className="p-4 bg-[var(--element-bg)] border border-slate-800 rounded-xl text-slate-100 font-mono text-xs overflow-auto max-h-[400px] whitespace-pre">
             {previewFile?.content || "# File is empty."}
           </pre>
         </div>
@@ -780,17 +780,17 @@ export default function SandboxView({
         width={750}
       >
         <div className="space-y-4 font-mono text-xs">
-          <div className="grid grid-cols-3 gap-2 p-3 bg-[#080d1a] rounded-lg border border-slate-800">
+          <div className="grid grid-cols-3 gap-2 p-3 bg-[var(--element-bg)] rounded-lg border border-slate-800">
             <div>
-              <span className="text-slate-500 block text-[10px]">Exit Code</span>
+              <span className="text-slate-500 block text-xs">Exit Code</span>
               <span className="font-bold text-slate-200">{previewExecution?.exit_code}</span>
             </div>
             <div>
-              <span className="text-slate-500 block text-[10px]">Duration</span>
+              <span className="text-slate-500 block text-xs">Duration</span>
               <span className="font-bold text-slate-200">{previewExecution?.duration_ms} ms</span>
             </div>
             <div>
-              <span className="text-slate-500 block text-[10px]">Timed Out</span>
+              <span className="text-slate-500 block text-xs">Timed Out</span>
               <span className="font-bold text-slate-200">{previewExecution?.timed_out ? "YES" : "NO"}</span>
             </div>
           </div>
@@ -798,7 +798,7 @@ export default function SandboxView({
           {previewExecution?.code && (
             <div>
               <span className="text-slate-400 font-bold uppercase block mb-1">Source Code:</span>
-              <pre className="p-3 bg-[#050811] border border-slate-800 rounded-lg text-emerald-300 overflow-auto max-h-[180px] whitespace-pre">
+              <pre className="p-3 bg-[var(--element-bg)] border border-slate-800 rounded-lg text-emerald-300 overflow-auto max-h-[180px] whitespace-pre">
                 {previewExecution.code}
               </pre>
             </div>
@@ -806,7 +806,7 @@ export default function SandboxView({
 
           <div>
             <span className="text-slate-400 font-bold uppercase block mb-1">STDOUT:</span>
-            <pre className="p-3 bg-[#050811] border border-slate-800 rounded-lg text-slate-100 overflow-auto max-h-[140px] whitespace-pre">
+            <pre className="p-3 bg-[var(--element-bg)] border border-slate-800 rounded-lg text-slate-100 overflow-auto max-h-[140px] whitespace-pre">
               {previewExecution?.stdout || "<empty>"}
             </pre>
           </div>

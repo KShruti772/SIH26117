@@ -442,12 +442,18 @@ class AegisRagService:
         document_type: str = "document",
         category: str = "document",
         extraction_method: str = "native",
-        metadata_json: str = "{}"
+        metadata_json: str = "{}",
+        logical_document_id: Optional[str] = None,
+        version: int = 1,
+        is_latest: int = 1,
+        parent_document_id: Optional[str] = None,
+        version_notes: str = ""
     ) -> None:
         """Persists document registry metadata to authoritative SQLite database."""
         db_path = get_db_path()
         conn = sqlite3.connect(db_path)
         now_str = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        final_logical_id = logical_document_id or doc_id
         try:
             cursor = conn.cursor()
             cursor.execute("""
@@ -455,9 +461,10 @@ class AegisRagService:
                     id, filename, source_path, content_hash, file_size, mime_type,
                     document_type, category, extraction_method, metadata_json,
                     chunk_count, owner_id, owner_username, owner_department_id, owner_department_name,
-                    visibility, status, created_at, updated_at
+                    visibility, status, logical_document_id, version, is_latest, parent_document_id, version_notes,
+                    created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     filename = excluded.filename,
                     source_path = excluded.source_path,
@@ -474,6 +481,11 @@ class AegisRagService:
                     owner_department_name = excluded.owner_department_name,
                     visibility = excluded.visibility,
                     status = excluded.status,
+                    logical_document_id = COALESCE(excluded.logical_document_id, documents.logical_document_id, excluded.id),
+                    version = COALESCE(excluded.version, documents.version, 1),
+                    is_latest = excluded.is_latest,
+                    parent_document_id = COALESCE(excluded.parent_document_id, documents.parent_document_id),
+                    version_notes = COALESCE(excluded.version_notes, documents.version_notes, ''),
                     updated_at = excluded.updated_at
             """, (
                 doc_id, filename, source_path, content_hash, file_size, mime_type,
@@ -484,7 +496,8 @@ class AegisRagService:
                 owner_department_id,
                 owner_department_name,
                 visibility or "PRIVATE",
-                status, now_str, now_str
+                status, final_logical_id, version, is_latest, parent_document_id, version_notes,
+                now_str, now_str
             ))
             conn.commit()
         finally:
@@ -501,7 +514,8 @@ class AegisRagService:
                 SELECT id, filename, source_path, content_hash, file_size, mime_type,
                        document_type, category, extraction_method, metadata_json,
                        chunk_count, owner_id, owner_username, owner_department_id,
-                       owner_department_name, visibility, status, created_at, updated_at
+                       owner_department_name, visibility, status, logical_document_id,
+                       version, is_latest, parent_document_id, version_notes, created_at, updated_at
                 FROM documents
                 WHERE content_hash = ? OR id = ?
                 LIMIT 1
@@ -534,6 +548,11 @@ class AegisRagService:
                 "owner_department_name": row["owner_department_name"] if "owner_department_name" in row.keys() else None,
                 "visibility": row["visibility"] if "visibility" in row.keys() else "PRIVATE",
                 "status": row["status"],
+                "logical_document_id": row["logical_document_id"] if "logical_document_id" in row.keys() and row["logical_document_id"] else row["id"],
+                "version": row["version"] if "version" in row.keys() and row["version"] is not None else 1,
+                "is_latest": bool(row["is_latest"]) if "is_latest" in row.keys() and row["is_latest"] is not None else True,
+                "parent_document_id": row["parent_document_id"] if "parent_document_id" in row.keys() else None,
+                "version_notes": row["version_notes"] if "version_notes" in row.keys() else "",
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"]
             }
@@ -551,12 +570,17 @@ class AegisRagService:
         owner_department_name: Optional[str] = None,
         visibility: str = "PRIVATE",
         original_filename: Optional[str] = None,
-        current_user: Optional[Any] = None
+        current_user: Optional[Any] = None,
+        logical_document_id: Optional[str] = None,
+        version: Optional[int] = None,
+        is_latest: int = 1,
+        parent_document_id: Optional[str] = None,
+        version_notes: str = ""
     ) -> str:
         """
         Universal ingestion entrypoint: Detects file type via binary magic-bytes,
         extracts normalized pages/sheets/slides/code/OCR, chunks text, generates local embeddings,
-        and registers the document in ChromaDB and SQLite.
+        and registers the document in ChromaDB and SQLite with content-grounded identity and versioning.
         Enforces deduplication security (HASH MATCH != ACCESS GRANTED).
         """
         from backend.security.audit import AuditLogger
@@ -574,6 +598,38 @@ class AegisRagService:
                 content_hash = hashlib.sha256(content_bytes).hexdigest()
             doc_id = content_hash
             file_size = len(content_bytes)
+
+            # Resolve document family and version lineage
+            final_logical_id = logical_document_id
+            final_version = version
+            final_parent_id = parent_document_id
+
+            if not final_logical_id:
+                final_logical_id = doc_id
+                if final_version is None:
+                    final_version = 1
+            else:
+                if final_version is None:
+                    db_path = get_db_path()
+                    conn = sqlite3.connect(db_path)
+                    try:
+                        cursor = conn.cursor()
+                        cursor.execute(
+                            "SELECT MAX(version), id FROM documents WHERE logical_document_id = ? OR id = ?",
+                            (final_logical_id, final_logical_id)
+                        )
+                        v_row = cursor.fetchone()
+                        if v_row and v_row[0] is not None:
+                            final_version = int(v_row[0]) + 1
+                            if not final_parent_id:
+                                final_parent_id = v_row[1]
+                        else:
+                            final_version = 1
+                    finally:
+                        conn.close()
+
+            if final_version is None:
+                final_version = 1
 
             detection = FileDetector.detect_from_path(abs_path, filename_override=filename)
             if file_size == 0 or detection.file_type == "empty":
@@ -594,7 +650,12 @@ class AegisRagService:
                     document_type="empty",
                     category="unknown",
                     extraction_method="none",
-                    metadata_json=json.dumps({"error": "Empty file (0 bytes)"})
+                    metadata_json=json.dumps({"error": "Empty file (0 bytes)"}),
+                    logical_document_id=final_logical_id,
+                    version=final_version,
+                    is_latest=is_latest,
+                    parent_document_id=final_parent_id,
+                    version_notes=version_notes
                 )
                 AuditLogger.log_event(
                     action="DOCUMENT_INDEX_FAILED",
@@ -749,12 +810,31 @@ class AegisRagService:
                 raise InsufficientTextError("Document contains no extractable text.")
             raise e
 
-        # 4. Perform Chunking Split
+        # 4. Incremental Indexing: Retrieve parent embeddings cache if this is an updated version
+        cached_embeddings = {}
+        if final_parent_id:
+            try:
+                parent_data = self.collection.get(
+                    where={"document_id": final_parent_id},
+                    include=["documents", "embeddings"]
+                )
+                if parent_data and parent_data.get("documents") and parent_data.get("embeddings") is not None:
+                    for p_doc, p_emb in zip(parent_data["documents"], parent_data["embeddings"]):
+                        if p_doc and p_emb is not None and len(p_emb) > 0:
+                            p_h = hashlib.sha256(p_doc.strip().encode("utf-8")).hexdigest()
+                            cached_embeddings[p_h] = p_emb
+            except Exception as e:
+                logger.warning(f"Could not retrieve parent embeddings for incremental indexing: {e}")
+
+        # 5. Perform Chunking Split & Embedding Vector Reuse
         splitter = RecursiveTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
         
         ids = []
         documents = []
         metadatas = []
+        embeddings = []
+        reused_chunks = 0
+        computed_chunks = 0
         
         ingest_time = time.time()
         chunk_idx = 0
@@ -773,6 +853,10 @@ class AegisRagService:
                 documents.append(chunk)
                 metadatas.append({
                     "document_id": doc_id,
+                    "logical_document_id": final_logical_id,
+                    "version": final_version,
+                    "is_latest": bool(is_latest),
+                    "parent_document_id": final_parent_id or "",
                     "filename": filename,
                     "document_name": filename,
                     "source_path": abs_path,
@@ -794,18 +878,69 @@ class AegisRagService:
                     "owner_department_name": owner_department_name or "",
                     "visibility": visibility or "PRIVATE"
                 })
+                
+                chunk_h = hashlib.sha256(chunk.strip().encode("utf-8")).hexdigest()
+                if chunk_h in cached_embeddings:
+                    embeddings.append(cached_embeddings[chunk_h])
+                    reused_chunks += 1
+                else:
+                    embeddings.append(None)
+                    computed_chunks += 1
                 chunk_idx += 1
                 
-        # 5. Insert to vector index in safe batches
+        # 6. Insert to vector index in safe batches
         if ids:
             try:
+                # If this is a new latest version for an existing document family, update prior version latest flag
+                if is_latest and final_logical_id:
+                    db_path = get_db_path()
+                    conn = sqlite3.connect(db_path)
+                    try:
+                        cursor = conn.cursor()
+                        cursor.execute(
+                            "UPDATE documents SET is_latest = 0 WHERE (logical_document_id = ? OR id = ?) AND id != ?",
+                            (final_logical_id, final_logical_id, doc_id)
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+
+                # If some embeddings were reused, compute missing embeddings in batch
+                missing_indices = [i for i, emb in enumerate(embeddings) if emb is None]
+                if missing_indices and hasattr(self.embedding_model, "embed_documents"):
+                    missing_texts = [documents[i] for i in missing_indices]
+                    try:
+                        computed_embs = self.embedding_model.embed_documents(missing_texts)
+                        for m_idx, c_emb in zip(missing_indices, computed_embs):
+                            embeddings[m_idx] = c_emb
+                    except Exception as e:
+                        logger.warning(f"Batch embedding computation failed, falling back to collection adapter: {e}")
+                        embeddings = None
+
+                # Normalize all embeddings to uniform list of floats
+                if embeddings and all(e is not None for e in embeddings):
+                    normalized_embeddings = []
+                    for emb in embeddings:
+                        if hasattr(emb, "tolist"):
+                            normalized_embeddings.append([float(x) for x in emb.tolist()])
+                        elif isinstance(emb, (list, tuple)):
+                            normalized_embeddings.append([float(x) for x in emb])
+                        else:
+                            normalized_embeddings.append(list(emb))
+                    embeddings = normalized_embeddings
+                else:
+                    embeddings = None
+
                 batch_size = 500
                 for b_idx in range(0, len(ids), batch_size):
-                    self.collection.add(
-                        ids=ids[b_idx:b_idx + batch_size],
-                        documents=documents[b_idx:b_idx + batch_size],
-                        metadatas=metadatas[b_idx:b_idx + batch_size]
-                    )
+                    batch_kwargs = {
+                        "ids": ids[b_idx:b_idx + batch_size],
+                        "documents": documents[b_idx:b_idx + batch_size],
+                        "metadatas": metadatas[b_idx:b_idx + batch_size]
+                    }
+                    if embeddings is not None:
+                        batch_kwargs["embeddings"] = embeddings[b_idx:b_idx + batch_size]
+                    self.collection.add(**batch_kwargs)
                 
                 # Register in authoritative SQLite database
                 self._sync_sqlite_document(
@@ -825,32 +960,71 @@ class AegisRagService:
                     document_type=norm_doc.file_type,
                     category=norm_doc.category,
                     extraction_method=norm_doc.extraction_method,
-                    metadata_json=json.dumps(norm_doc.metadata)
+                    metadata_json=json.dumps(norm_doc.metadata),
+                    logical_document_id=final_logical_id,
+                    version=final_version,
+                    is_latest=is_latest,
+                    parent_document_id=final_parent_id,
+                    version_notes=version_notes
                 )
                 
-                logger.info(f"Ingested document '{filename}' successfully (1 logical document, {chunk_idx} chunks indexed).")
+                logger.info(f"Ingested document '{filename}' v{final_version} successfully (logical_id={final_logical_id}, {chunk_idx} chunks indexed: {reused_chunks} reused, {computed_chunks} computed).")
                 
                 AuditLogger.log_event(
                     action="DOCUMENT_INDEX_COMPLETED",
                     component="rag.pipeline",
                     status="success",
                     resource=filename,
-                    metadata={"filename": filename, "file_size": file_size, "chunk_count": chunk_idx, "id": doc_id}
+                    metadata={"filename": filename, "file_size": file_size, "chunk_count": chunk_idx, "id": doc_id, "version": final_version, "logical_document_id": final_logical_id}
                 )
                 AuditLogger.log_event(
                     action="DOCUMENT_INDEXED",
                     component="rag.pipeline",
                     status="success",
                     resource=filename,
-                    metadata={"filename": filename, "file_size": file_size, "chunk_count": chunk_idx, "id": doc_id}
+                    metadata={"filename": filename, "file_size": file_size, "chunk_count": chunk_idx, "id": doc_id, "version": final_version, "logical_document_id": final_logical_id}
                 )
                 AuditLogger.log_event(
                     action="DOCUMENT_INGEST",
                     component="rag.pipeline",
                     status="success",
                     resource=filename,
-                    metadata={"filename": filename, "file_size": file_size, "chunk_count": chunk_idx}
+                    metadata={"filename": filename, "file_size": file_size, "chunk_count": chunk_idx, "version": final_version, "logical_document_id": final_logical_id}
                 )
+                if final_version > 1:
+                    AuditLogger.log_event(
+                        action="DOCUMENT_VERSION_CREATED",
+                        component="rag.pipeline",
+                        status="success",
+                        resource=filename,
+                        user_id=owner_id,
+                        username=owner_username,
+                        metadata={
+                            "filename": filename,
+                            "id": doc_id,
+                            "logical_document_id": final_logical_id,
+                            "version": final_version,
+                            "parent_document_id": final_parent_id or "",
+                            "is_latest": 1
+                        }
+                    )
+                    AuditLogger.log_event(
+                        action="DOCUMENT_INCREMENTAL_INDEXED",
+                        component="rag.pipeline",
+                        status="success",
+                        resource=filename,
+                        user_id=owner_id,
+                        username=owner_username,
+                        metadata={
+                            "filename": filename,
+                            "id": doc_id,
+                            "logical_document_id": final_logical_id,
+                            "version": final_version,
+                            "parent_document_id": final_parent_id or "",
+                            "chunks_reused": reused_chunks,
+                            "chunks_computed": computed_chunks
+                        }
+                    )
             except Exception as e:
                 self._sync_sqlite_document(
                     doc_id=doc_id,
@@ -896,12 +1070,15 @@ class AegisRagService:
         filter_metadata: Optional[Dict[str, Any]] = None,
         max_distance: Optional[float] = None,
         document_id: Optional[str] = None,
-        accessible_document_ids: Optional[List[str]] = None
+        accessible_document_ids: Optional[List[str]] = None,
+        version: Optional[int] = None,
+        is_latest: Optional[bool] = None,
+        logical_document_id: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """
         Executes semantic vector similarity search against local ChromaDB with
         cosine distance thresholding, relevance classification, deduplication,
-        and pre-retrieval authorization filtering.
+        version scoping, and pre-retrieval authorization filtering.
         """
         from backend.security.audit import AuditLogger
         start_time = time.perf_counter()
@@ -950,6 +1127,13 @@ class AegisRagService:
                 where_filter["document_id"] = accessible_document_ids[0]
             else:
                 where_filter["document_id"] = {"$in": accessible_document_ids}
+
+        if version is not None:
+            where_filter["version"] = version
+        if is_latest is not None:
+            where_filter["is_latest"] = bool(is_latest)
+        if logical_document_id is not None:
+            where_filter["logical_document_id"] = logical_document_id
 
         if len(where_filter) > 1:
             where_clause = {"$and": [{k: v} for k, v in where_filter.items()]}
@@ -1106,7 +1290,8 @@ class AegisRagService:
                 SELECT id, filename, source_path, content_hash, file_size, mime_type,
                        document_type, category, extraction_method, metadata_json,
                        chunk_count, owner_id, owner_username, owner_department_id,
-                       owner_department_name, visibility, status, created_at, updated_at
+                       owner_department_name, visibility, status, logical_document_id,
+                       version, is_latest, parent_document_id, version_notes, created_at, updated_at
                 FROM documents
             """
             if accessible_document_ids is not None:
@@ -1151,6 +1336,11 @@ class AegisRagService:
                     "owner_department_name": r["owner_department_name"] if "owner_department_name" in r.keys() else None,
                     "visibility": r["visibility"] if "visibility" in r.keys() else "PRIVATE",
                     "status": r["status"],
+                    "logical_document_id": r["logical_document_id"] if "logical_document_id" in r.keys() and r["logical_document_id"] else r["id"],
+                    "version": r["version"] if "version" in r.keys() and r["version"] is not None else 1,
+                    "is_latest": bool(r["is_latest"]) if "is_latest" in r.keys() and r["is_latest"] is not None else True,
+                    "parent_document_id": r["parent_document_id"] if "parent_document_id" in r.keys() else None,
+                    "version_notes": r["version_notes"] if "version_notes" in r.keys() else "",
                     "ingested_at": r["created_at"],
                     "uploaded_at": r["created_at"],
                     "created_at": r["created_at"],
@@ -1162,7 +1352,7 @@ class AegisRagService:
             conn.close()
 
     def get_document(self, doc_id: str) -> Optional[Dict[str, Any]]:
-        """Retrieves a single logical document metadata by ID."""
+        """Retrieves a single logical document metadata by exact ID or logical_document_id (latest)."""
         db_path = get_db_path()
         conn = sqlite3.connect(db_path)
         conn.row_factory = sqlite3.Row
@@ -1172,11 +1362,26 @@ class AegisRagService:
                 SELECT id, filename, source_path, content_hash, file_size, mime_type,
                        document_type, category, extraction_method, metadata_json,
                        chunk_count, owner_id, owner_username, owner_department_id,
-                       owner_department_name, visibility, status, created_at, updated_at
+                       owner_department_name, visibility, status, logical_document_id,
+                       version, is_latest, parent_document_id, version_notes, created_at, updated_at
                 FROM documents
                 WHERE id = ?
+                LIMIT 1
             """, (doc_id,))
             row = cursor.fetchone()
+            if not row:
+                cursor.execute("""
+                    SELECT id, filename, source_path, content_hash, file_size, mime_type,
+                           document_type, category, extraction_method, metadata_json,
+                           chunk_count, owner_id, owner_username, owner_department_id,
+                           owner_department_name, visibility, status, logical_document_id,
+                           version, is_latest, parent_document_id, version_notes, created_at, updated_at
+                    FROM documents
+                    WHERE logical_document_id = ? AND is_latest = 1
+                    ORDER BY version DESC
+                    LIMIT 1
+                """, (doc_id,))
+                row = cursor.fetchone()
             if not row:
                 return None
             r = dict(row)
@@ -1206,11 +1411,70 @@ class AegisRagService:
                 "owner_department_name": r.get("owner_department_name"),
                 "visibility": r.get("visibility", "PRIVATE"),
                 "status": r["status"],
+                "logical_document_id": r.get("logical_document_id") or r["id"],
+                "version": r.get("version", 1) or 1,
+                "is_latest": bool(r.get("is_latest", 1)),
+                "parent_document_id": r.get("parent_document_id"),
+                "version_notes": r.get("version_notes", ""),
                 "ingested_at": r["created_at"],
                 "uploaded_at": r["created_at"],
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"]
             }
+        finally:
+            conn.close()
+
+    def get_document_versions(
+        self,
+        identifier: str,
+        accessible_document_ids: Optional[List[str]] = None
+    ) -> List[Dict[str, Any]]:
+        """Retrieves all historical and active versions for a logical document family."""
+        db_path = get_db_path()
+        conn = sqlite3.connect(db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT logical_document_id FROM documents WHERE id = ? OR logical_document_id = ? LIMIT 1",
+                (identifier, identifier)
+            )
+            lead = cursor.fetchone()
+            resolved_logical_id = lead["logical_document_id"] if lead and lead["logical_document_id"] else identifier
+
+            cursor.execute("""
+                SELECT id, filename, source_path, content_hash, file_size, mime_type,
+                       document_type, category, extraction_method, metadata_json,
+                       chunk_count, owner_id, owner_username, owner_department_id,
+                       owner_department_name, visibility, status, logical_document_id,
+                       version, is_latest, parent_document_id, version_notes, created_at, updated_at
+                FROM documents
+                WHERE logical_document_id = ? OR id = ? OR logical_document_id = ?
+                ORDER BY version DESC, created_at DESC
+            """, (resolved_logical_id, resolved_logical_id, identifier))
+            rows = cursor.fetchall()
+            versions = []
+            seen_ids = set()
+            for r in rows:
+                doc_dict = dict(r)
+                if doc_dict["id"] in seen_ids:
+                    continue
+                seen_ids.add(doc_dict["id"])
+                if accessible_document_ids is not None and doc_dict["id"] not in accessible_document_ids:
+                    continue
+                meta = {}
+                if doc_dict.get("metadata_json"):
+                    try:
+                        meta = json.loads(doc_dict["metadata_json"])
+                    except Exception:
+                        meta = {}
+                doc_dict["metadata"] = meta
+                doc_dict["document_id"] = doc_dict["id"]
+                doc_dict["version"] = doc_dict.get("version", 1) or 1
+                doc_dict["is_latest"] = bool(doc_dict.get("is_latest", 1))
+                doc_dict["logical_document_id"] = doc_dict.get("logical_document_id") or doc_dict["id"]
+                versions.append(doc_dict)
+            return versions
         finally:
             conn.close()
 
@@ -1284,4 +1548,161 @@ class AegisRagService:
             }
         finally:
             conn.close()
+
+    def compare_document_versions(
+        self,
+        base_doc_id: str,
+        target_doc_id: str
+    ) -> Dict[str, Any]:
+        """
+        Compares two document versions content-by-content (page-level and chunk-level fingerprints).
+        Determines unchanged, modified, added, and removed pages/chunks.
+        Safe against differing document formats and lengths.
+        """
+        base_doc = self.get_document(base_doc_id)
+        if not base_doc:
+            raise FileNotFoundError(f"Base document '{base_doc_id}' not found in registry.")
+            
+        target_doc = self.get_document(target_doc_id)
+        if not target_doc:
+            raise FileNotFoundError(f"Target document '{target_doc_id}' not found in registry.")
+
+        base_path = base_doc.get("source_path")
+        target_path = target_doc.get("source_path")
+
+        # If identical content hashes:
+        if base_doc.get("content_hash") == target_doc.get("content_hash"):
+            chunk_count = base_doc.get("chunk_count", 0) or 0
+            return {
+                "base_document_id": base_doc["id"],
+                "target_document_id": target_doc["id"],
+                "base_version": base_doc.get("version", 1) or 1,
+                "target_version": target_doc.get("version", 1) or 1,
+                "logical_document_id": base_doc.get("logical_document_id") or base_doc["id"],
+                "filename": target_doc.get("filename"),
+                "is_identical": True,
+                "pages_unchanged": 1 if chunk_count == 0 else chunk_count,
+                "pages_changed": 0,
+                "pages_added": 0,
+                "pages_removed": 0,
+                "chunks_reused": chunk_count,
+                "chunks_computed": 0,
+                "page_changes": []
+            }
+
+        # Extract normalized representations for comparison
+        base_norm = None
+        target_norm = None
+        if base_path and os.path.exists(base_path):
+            try:
+                base_det = FileDetector.detect_from_path(base_path, filename_override=base_doc.get("filename"))
+                base_norm = UniversalExtractorRegistry.extract_document(base_path, filename=base_doc.get("filename"), detection=base_det, ocr_service=self.ocr_service)
+            except Exception as e:
+                logger.warning(f"Could not extract base document for comparison: {e}")
+
+        if target_path and os.path.exists(target_path):
+            try:
+                target_det = FileDetector.detect_from_path(target_path, filename_override=target_doc.get("filename"))
+                target_norm = UniversalExtractorRegistry.extract_document(target_path, filename=target_doc.get("filename"), detection=target_det, ocr_service=self.ocr_service)
+            except Exception as e:
+                logger.warning(f"Could not extract target document for comparison: {e}")
+
+        # Page-level fingerprint comparison (2-pass matching algorithm)
+        base_pages = base_norm.pages if base_norm else []
+        target_pages = target_norm.pages if target_norm else []
+
+        matched_base_indices = set()
+        matched_target_indices = set()
+        pages_unchanged = 0
+        pages_changed = 0
+        pages_added = 0
+        pages_removed = 0
+        page_changes = []
+
+        # Pass 1a: Match exact (page_number, text_hash)
+        for t_idx, t_p in enumerate(target_pages):
+            t_hash = hashlib.sha256(t_p.text.strip().encode("utf-8")).hexdigest()
+            for b_idx, b_p in enumerate(base_pages):
+                if b_idx in matched_base_indices:
+                    continue
+                b_hash = hashlib.sha256(b_p.text.strip().encode("utf-8")).hexdigest()
+                if b_hash == t_hash and b_p.page_number == t_p.page_number:
+                    matched_base_indices.add(b_idx)
+                    matched_target_indices.add(t_idx)
+                    pages_unchanged += 1
+                    break
+
+        # Pass 1b: Match remaining identical text_hash (even if page numbers shifted due to insertions/deletions)
+        for t_idx, t_p in enumerate(target_pages):
+            if t_idx in matched_target_indices:
+                continue
+            t_hash = hashlib.sha256(t_p.text.strip().encode("utf-8")).hexdigest()
+            for b_idx, b_p in enumerate(base_pages):
+                if b_idx in matched_base_indices:
+                    continue
+                b_hash = hashlib.sha256(b_p.text.strip().encode("utf-8")).hexdigest()
+                if b_hash == t_hash:
+                    matched_base_indices.add(b_idx)
+                    matched_target_indices.add(t_idx)
+                    pages_unchanged += 1
+                    break
+
+        # Pass 2: For remaining unmatched, match same page_number or same section_title as MODIFIED
+        for t_idx, t_p in enumerate(target_pages):
+            if t_idx in matched_target_indices:
+                continue
+            for b_idx, b_p in enumerate(base_pages):
+                if b_idx in matched_base_indices:
+                    continue
+                if b_p.page_number == t_p.page_number or (b_p.section_title and t_p.section_title and b_p.section_title == t_p.section_title):
+                    matched_base_indices.add(b_idx)
+                    matched_target_indices.add(t_idx)
+                    pages_changed += 1
+                    page_changes.append({"page": t_p.page_number, "section": t_p.section_title, "status": "MODIFIED"})
+                    break
+
+        # Any remaining in target are ADDED
+        for t_idx, t_p in enumerate(target_pages):
+            if t_idx not in matched_target_indices:
+                pages_added += 1
+                page_changes.append({"page": t_p.page_number, "section": t_p.section_title, "status": "ADDED"})
+
+        # Any remaining in base are REMOVED
+        for b_idx, b_p in enumerate(base_pages):
+            if b_idx not in matched_base_indices:
+                pages_removed += 1
+                page_changes.append({"page": b_p.page_number, "section": b_p.section_title, "status": "REMOVED"})
+
+        # Chunk-level comparison
+        base_chunks = self.get_document_chunks(base_doc["id"])
+        target_chunks = self.get_document_chunks(target_doc["id"])
+
+        base_chunk_hashes = {hashlib.sha256(c["text"].strip().encode("utf-8")).hexdigest() for c in base_chunks}
+        reused_chunks = 0
+        computed_chunks = 0
+        for c in target_chunks:
+            c_h = hashlib.sha256(c["text"].strip().encode("utf-8")).hexdigest()
+            if c_h in base_chunk_hashes:
+                reused_chunks += 1
+            else:
+                computed_chunks += 1
+
+        is_identical = (pages_changed == 0 and pages_added == 0 and pages_removed == 0 and computed_chunks == 0)
+
+        return {
+            "base_document_id": base_doc["id"],
+            "target_document_id": target_doc["id"],
+            "base_version": base_doc.get("version", 1) or 1,
+            "target_version": target_doc.get("version", 1) or 1,
+            "logical_document_id": target_doc.get("logical_document_id") or base_doc.get("logical_document_id") or target_doc["id"],
+            "filename": target_doc.get("filename"),
+            "is_identical": is_identical,
+            "pages_unchanged": pages_unchanged,
+            "pages_changed": pages_changed,
+            "pages_added": pages_added,
+            "pages_removed": pages_removed,
+            "chunks_reused": reused_chunks,
+            "chunks_computed": computed_chunks,
+            "page_changes": page_changes
+        }
 

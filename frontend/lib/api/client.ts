@@ -20,7 +20,10 @@ interface RequestOptions extends RequestInit {
 
 let isRedirectingToLogin = false;
 
-export function handleAuthExpiration(): void {
+export function handleAuthExpiration(requestToken: string | null = getToken()): void {
+  // A public request or a late response from an older session must not log out
+  // the user whose token is currently being restored or used.
+  if (!requestToken || requestToken !== getToken()) return;
   clearToken();
   if (typeof window !== "undefined") {
     // Notify AuthProvider to scrub in-memory user state
@@ -120,7 +123,7 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
     // 5. Clean translation of standard HTTP status codes
     switch (response.status) {
       case 401:
-        handleAuthExpiration();
+        if (cleanPath !== "/auth/login") handleAuthExpiration(token);
         errMessage = "Token signature has expired or is invalid. Please log in again.";
         break;
       case 403:
@@ -302,7 +305,7 @@ export async function apiFetchBlob(
 
     switch (response.status) {
       case 401:
-        handleAuthExpiration();
+        handleAuthExpiration(token);
         errMessage = "Session expired. Please sign in again.";
         break;
       case 403:

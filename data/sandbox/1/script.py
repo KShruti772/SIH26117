@@ -1,1 +1,2 @@
-print('Testing sandbox reload isolation: ' + str(2**16))
+import math
+print(math.factorial(20))

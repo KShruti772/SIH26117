@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   Alert,
   Badge,
@@ -76,6 +76,20 @@ interface ApprovalsViewProps {
   onApprovalResolved?: (approvalId: string, result: ApprovalResolutionResult) => void;
 }
 
+// Decision recording and resumed execution are separate backend outcomes.
+export function describeApprovalOutcome(result: ApprovalResolutionResult): { type: "success" | "warning" | "error"; message: string } {
+  if (!result.success || result.status === "FAILED") return { type: "error", message: "The backend did not confirm a successful decision. Review the request status before retrying." };
+  const decision = `Decision recorded: ${result.status}.`;
+  if (result.status === "REJECTED") return { type: "warning", message: `${decision} The request was rejected.` };
+  const execution = result.execution;
+  if (!execution) return { type: "warning", message: `${decision} No execution outcome was reported.` };
+  if (execution.success === false || ["FAILED", "DENIED", "EXPIRED", "NOT_FOUND", "REJECTED", "ALREADY_CONSUMED"].includes(execution.status || "")) {
+    return { type: "warning", message: `${decision} Execution did not complete successfully (${execution.status || "status not reported"}).` };
+  }
+  if (execution.status === "COMPLETED") return { type: "success", message: `${decision} The backend reports execution completed. This does not establish factual verification.` };
+  return { type: "warning", message: `${decision} Execution status: ${execution.status || "not reported"}.` };
+}
+
 export default function ApprovalsView({
   initialApprovalId,
   onClearInitialId,
@@ -117,12 +131,17 @@ export default function ApprovalsView({
   const [resolutionResult, setResolutionResult] = useState<ApprovalResolutionResult | null>(null);
   const [downloadingDocId, setDownloadingDocId] = useState<string | null>(null);
 
+  const actionPending = useRef(false);
+  const queueRequest = useRef(0);
+  const detailRequest = useRef(0);
+  const [actionError, setActionError] = useState<string | null>(null);
   // Load approvals queue from backend API (Reviewer-only operation)
   const loadApprovals = useCallback(async () => {
     if (!isAuthorizedReviewer) {
       setLoading(false);
       return;
     }
+    const request = ++queueRequest.current;
     setLoading(true);
     setError(null);
     try {
@@ -134,12 +153,12 @@ export default function ApprovalsView({
       } else {
         res = await approvalsApi.listAll({ status: statusFilter });
       }
-      setApprovals(res.approvals || []);
+      if (request === queueRequest.current) setApprovals(res.approvals || []);
     } catch (err: any) {
       const msg = err.detail || err.message || "Failed to load approval requests queue.";
-      setError(msg);
+      if (request === queueRequest.current) setError(msg);
     } finally {
-      setLoading(false);
+      if (request === queueRequest.current) setLoading(false);
     }
   }, [statusFilter, isAuthorizedReviewer]);
 
@@ -151,6 +170,7 @@ export default function ApprovalsView({
   // Open specific approval detail if initialApprovalId is passed
   useEffect(() => {
     if (initialApprovalId) {
+      if (actionPending.current) return;
       setSelectedApprovalId(initialApprovalId);
       if (onClearInitialId) {
         onClearInitialId();
@@ -159,12 +179,15 @@ export default function ApprovalsView({
   }, [initialApprovalId, onClearInitialId]);
 
   // Load single approval detail when an item is selected
-  const loadApprovalDetail = useCallback(async (approvalId: string) => {
+  const loadApprovalDetail = useCallback(async (approvalId: string, preserveOutcome = false) => {
+    const request = ++detailRequest.current;
     setDetailLoading(true);
+    setApprovalDetail(null);
     setDetailError(null);
-    setResolutionResult(null);
+    if (!preserveOutcome) setResolutionResult(null);
     try {
       const res = await approvalsApi.getById(approvalId);
+      if (request !== detailRequest.current) return;
       setApprovalDetail(res.approval);
       // Pre-fill modify form with existing draft text if available
       if (res.approval.proposed_payload?.draft_document_text) {
@@ -173,6 +196,7 @@ export default function ApprovalsView({
         setModifyRevisedText("");
       }
     } catch (err: any) {
+      if (request !== detailRequest.current) return;
       const msg = err.detail || err.message || "Failed to retrieve approval request details.";
       setDetailError(msg);
       if (err.status === 404) {
@@ -181,11 +205,13 @@ export default function ApprovalsView({
         message.error("You are not authorized to view this approval request.");
       }
     } finally {
-      setDetailLoading(false);
+      if (request === detailRequest.current) setDetailLoading(false);
     }
   }, []);
 
+  const invalidateDetail = useCallback(() => { detailRequest.current++; }, []);
   useEffect(() => {
+    setActionError(null);
     if (selectedApprovalId) {
       void loadApprovalDetail(selectedApprovalId);
     } else {
@@ -193,7 +219,8 @@ export default function ApprovalsView({
       setDetailError(null);
       setResolutionResult(null);
     }
-  }, [selectedApprovalId, loadApprovalDetail]);
+    return invalidateDetail;
+  }, [selectedApprovalId, loadApprovalDetail, invalidateDetail]);
 
   // Download generated deliverable document
   const handleDownloadDeliverable = async (docId?: string, filename?: string) => {
@@ -214,22 +241,26 @@ export default function ApprovalsView({
 
   // Submit APPROVE action
   const handleApprove = async () => {
-    if (!selectedApprovalId) return;
+    if (!selectedApprovalId || actionPending.current) return;
+    actionPending.current = true;
+    setActionError(null);
     setActionInProgress(true);
-    setActionProgressMessage("Submitting approval and resuming sovereign agent execution...");
+    setActionProgressMessage("Submitting approval; waiting for the backend outcome...");
     try {
       const res = await approvalsApi.approve(selectedApprovalId, {
         comment: approveComment.trim() || undefined,
       });
       setResolutionResult(res);
-      message.success("Approval granted. Deliverable compiled and verified on disk.");
+      const outcome = describeApprovalOutcome(res);
+      message[outcome.type](outcome.message);
       setApproveModalOpen(false);
       setApproveComment("");
-      // Refresh detail and queue
-      void loadApprovalDetail(selectedApprovalId);
+      // Refresh detail without clearing the returned decision/execution outcome.
+      void loadApprovalDetail(selectedApprovalId, true);
       void loadApprovals();
       onApprovalResolved?.(selectedApprovalId, res);
     } catch (err: any) {
+      setActionError(err.message || "The backend did not confirm this action. Review its status before retrying.");
       if (err.status === 409) {
         message.warning("This approval has already been resolved or expired.");
         void loadApprovalDetail(selectedApprovalId);
@@ -240,6 +271,7 @@ export default function ApprovalsView({
         message.error(err.detail || err.message || "Failed approving request.");
       }
     } finally {
+      actionPending.current = false;
       setActionInProgress(false);
       setActionProgressMessage("");
     }
@@ -247,27 +279,31 @@ export default function ApprovalsView({
 
   // Submit MODIFY action
   const handleModify = async () => {
-    if (!selectedApprovalId) return;
+    if (!selectedApprovalId || actionPending.current) return;
     if (!modifyRevisedText.trim() && !modifyComment.trim()) {
       message.warning("Please provide revised text or modification notes.");
       return;
     }
+    actionPending.current = true;
+    setActionError(null);
     setActionInProgress(true);
-    setActionProgressMessage("Submitting modifications, initiating agent replan, and compiling revised artifact...");
+    setActionProgressMessage("Submitting modifications; waiting for the backend outcome...");
     try {
       const res = await approvalsApi.modify(selectedApprovalId, {
         revised_text: modifyRevisedText.trim() || undefined,
         comment: modifyComment.trim() || undefined,
       });
       setResolutionResult(res);
-      message.success("Modifications submitted. Agent replanned and compiled revised deliverable.");
+      const outcome = describeApprovalOutcome(res);
+      message[outcome.type](outcome.message);
       setModifyModalOpen(false);
       setModifyComment("");
-      // Refresh detail and queue
-      void loadApprovalDetail(selectedApprovalId);
+      // Refresh detail without clearing the returned decision/execution outcome.
+      void loadApprovalDetail(selectedApprovalId, true);
       void loadApprovals();
       onApprovalResolved?.(selectedApprovalId, res);
     } catch (err: any) {
+      setActionError(err.message || "The backend did not confirm this action. Review its status before retrying.");
       if (err.status === 409) {
         message.warning("This approval has already been resolved or expired.");
         void loadApprovalDetail(selectedApprovalId);
@@ -278,6 +314,7 @@ export default function ApprovalsView({
         message.error(err.detail || err.message || "Failed submitting modifications.");
       }
     } finally {
+      actionPending.current = false;
       setActionInProgress(false);
       setActionProgressMessage("");
     }
@@ -285,11 +322,13 @@ export default function ApprovalsView({
 
   // Submit REJECT action
   const handleReject = async () => {
-    if (!selectedApprovalId) return;
+    if (!selectedApprovalId || actionPending.current) return;
     if (!rejectReason.trim()) {
       message.warning("A rejection reason is mandatory.");
       return;
     }
+    actionPending.current = true;
+    setActionError(null);
     setActionInProgress(true);
     setActionProgressMessage("Submitting rejection and halting consequential workflow...");
     try {
@@ -297,14 +336,16 @@ export default function ApprovalsView({
         reason: rejectReason.trim(),
       });
       setResolutionResult(res);
-      message.info("Approval rejected. Consequential workflow halted with zero deliverable publication.");
+      const outcome = describeApprovalOutcome(res);
+      message[outcome.type](outcome.message);
       setRejectModalOpen(false);
       setRejectReason("");
-      // Refresh detail and queue
-      void loadApprovalDetail(selectedApprovalId);
+      // Refresh detail without clearing the returned decision/execution outcome.
+      void loadApprovalDetail(selectedApprovalId, true);
       void loadApprovals();
       onApprovalResolved?.(selectedApprovalId, res);
     } catch (err: any) {
+      setActionError(err.message || "The backend did not confirm this action. Review its status before retrying.");
       if (err.status === 409) {
         message.warning("This approval has already been resolved or expired.");
         void loadApprovalDetail(selectedApprovalId);
@@ -315,6 +356,7 @@ export default function ApprovalsView({
         message.error(err.detail || err.message || "Failed rejecting approval.");
       }
     } finally {
+      actionPending.current = false;
       setActionInProgress(false);
       setActionProgressMessage("");
     }
@@ -322,7 +364,9 @@ export default function ApprovalsView({
 
   // Submit RESUME action (for already approved/modified requests)
   const handleResume = async () => {
-    if (!selectedApprovalId) return;
+    if (!selectedApprovalId || actionPending.current) return;
+    actionPending.current = true;
+    setActionError(null);
     setActionInProgress(true);
     setActionProgressMessage("Resuming execution idempotently...");
     try {
@@ -330,12 +374,15 @@ export default function ApprovalsView({
         conversation_id: approvalDetail?.conversation_id,
       });
       setResolutionResult(res);
-      message.success("Execution resumed successfully.");
-      void loadApprovalDetail(selectedApprovalId);
+      const outcome = describeApprovalOutcome(res);
+      message[outcome.type](outcome.message);
+      void loadApprovalDetail(selectedApprovalId, true);
       void loadApprovals();
     } catch (err: any) {
+      setActionError(err.message || "The backend did not confirm this action. Review its status before retrying.");
       message.error(err.detail || err.message || "Failed resuming execution.");
     } finally {
+      actionPending.current = false;
       setActionInProgress(false);
       setActionProgressMessage("");
     }
@@ -432,10 +479,10 @@ export default function ApprovalsView({
           <Text strong className="text-slate-100 block text-xs">
             {summary || `Consequential plan ${record.plan_id || ""}`}
           </Text>
-          <div className="flex items-center space-x-2 text-[11px] text-slate-400">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             <span>Plan: <span className="font-mono text-slate-300">{record.plan_id || "N/A"}</span></span>
             <span>•</span>
-            <span>Format: <Tag className="text-[10px] uppercase">{record.target_format || "DOCX"}</Tag></span>
+            <span>Format: <Tag className="text-xs uppercase">{record.target_format || "DOCX"}</Tag></span>
           </div>
         </div>
       ),
@@ -451,7 +498,7 @@ export default function ApprovalsView({
             <UserOutlined className="text-slate-400" />
             <span className="font-semibold">{username || "Operator"}</span>
           </div>
-          <div className="text-[11px] text-slate-400">
+          <div className="text-xs text-slate-400">
             {record.department_name || `Dept #${record.department_id || ""}`}
           </div>
         </div>
@@ -471,7 +518,7 @@ export default function ApprovalsView({
       width: 150,
       responsive: ["md"],
       render: (ts: string) => (
-        <div className="text-[11px] text-slate-400 font-mono">
+        <div className="text-xs text-slate-400 font-mono">
           <div>{new Date(ts).toLocaleDateString()}</div>
           <div className="text-slate-500">{new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</div>
         </div>
@@ -487,7 +534,7 @@ export default function ApprovalsView({
           type="primary"
           size="small"
           icon={<EyeOutlined />}
-          onClick={() => setSelectedApprovalId(record.id)}
+          onClick={() => { if (!actionPending.current) setSelectedApprovalId(record.id); }}
           className="text-xs"
         >
           {record.status === "WAITING_FOR_HUMAN" ? "Review" : "View"}
@@ -497,11 +544,11 @@ export default function ApprovalsView({
   ];
 
   return (
-    <div className="aegis-view-stack space-y-6 max-w-[1600px] mx-auto pb-10">
+    <div className="aegis-view-stack max-w-[1600px] mx-auto pb-10" style={{ gap: "var(--space-8)", overflowWrap: "anywhere" }}>
       {/* Header Banner */}
-      <section className="bg-[#0d1322]/90 border border-slate-800/80 rounded-xl p-5 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <section className="aegis-view-heading flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center space-x-3.5">
-          <div className="h-10 w-10 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-amber-400 shrink-0 shadow-lg shadow-amber-500/5">
+          <div className="h-10 w-10 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-center justify-center text-amber-400 shrink-0 ">
             <SafetyCertificateOutlined className="text-xl" />
           </div>
           <div>
@@ -536,13 +583,13 @@ export default function ApprovalsView({
 
       {/* Content Area */}
       {!isAuthorizedReviewer ? (
-        <AntCard className="bg-[#0c1220] border-slate-800/80 rounded-xl p-6 text-center shadow-lg">
+        <AntCard className="bg-[var(--panel-bg)] border-[var(--card-border)] rounded-xl p-6 text-center shadow-lg">
           <div className="max-w-lg mx-auto space-y-5 py-6">
             <div className="h-14 w-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center mx-auto shadow-inner">
               <SafetyCertificateOutlined className="text-2xl" />
             </div>
             <div className="space-y-2">
-              <div className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-mono uppercase tracking-wider mb-1">
+              <div className="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-xs font-mono uppercase tracking-wider mb-1">
                 <span>Standard Operator Session</span>
               </div>
               <h2 className="text-lg font-bold text-slate-100 uppercase tracking-wider font-mono">
@@ -571,9 +618,9 @@ export default function ApprovalsView({
       ) : (
         <>
           {/* Metric Cards */}
-          <Row gutter={[16, 16]}>
+          <Row gutter={[24, 24]}>
             <Col xs={12} sm={8} lg={5}>
-              <AntCard className="bg-[#0c1220] border-slate-800/80 rounded-lg">
+              <AntCard className="bg-[var(--panel-bg)] border-[var(--card-border)] rounded-lg">
                 <Statistic
                   title={<span className="text-slate-400 text-xs font-semibold uppercase">Pending Review</span>}
                   value={stats.pendingCount}
@@ -583,7 +630,7 @@ export default function ApprovalsView({
               </AntCard>
             </Col>
             <Col xs={12} sm={8} lg={5}>
-              <AntCard className="bg-[#0c1220] border-slate-800/80 rounded-lg">
+              <AntCard className="bg-[var(--panel-bg)] border-[var(--card-border)] rounded-lg">
                 <Statistic
                   title={<span className="text-slate-400 text-xs font-semibold uppercase">Approved</span>}
                   value={stats.approvedCount}
@@ -593,7 +640,7 @@ export default function ApprovalsView({
               </AntCard>
             </Col>
             <Col xs={12} sm={8} lg={5}>
-              <AntCard className="bg-[#0c1220] border-slate-800/80 rounded-lg">
+              <AntCard className="bg-[var(--panel-bg)] border-[var(--card-border)] rounded-lg">
                 <Statistic
                   title={<span className="text-slate-400 text-xs font-semibold uppercase">Modified & Replanned</span>}
                   value={stats.modifiedCount}
@@ -603,7 +650,7 @@ export default function ApprovalsView({
               </AntCard>
             </Col>
             <Col xs={12} sm={8} lg={5}>
-              <AntCard className="bg-[#0c1220] border-slate-800/80 rounded-lg">
+              <AntCard className="bg-[var(--panel-bg)] border-[var(--card-border)] rounded-lg">
                 <Statistic
                   title={<span className="text-slate-400 text-xs font-semibold uppercase">Rejected</span>}
                   value={stats.rejectedCount}
@@ -613,7 +660,7 @@ export default function ApprovalsView({
               </AntCard>
             </Col>
             <Col xs={12} sm={8} lg={4}>
-              <AntCard className="bg-[#0c1220] border-slate-800/80 rounded-lg">
+              <AntCard className="bg-[var(--panel-bg)] border-[var(--card-border)] rounded-lg">
                 <Statistic
                   title={<span className="text-slate-400 text-xs font-semibold uppercase">Expired</span>}
                   value={stats.expiredCount}
@@ -625,7 +672,7 @@ export default function ApprovalsView({
           </Row>
 
           {/* Queue Filter Bar & Search */}
-          <div className="bg-[#0d1322]/90 border border-slate-800/80 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
             <Tabs
               activeKey={statusFilter}
               onChange={(key) => setStatusFilter(key)}
@@ -647,7 +694,7 @@ export default function ApprovalsView({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 allowClear
-                className="bg-[#05070c] border-slate-800 text-xs"
+                className="bg-[var(--element-bg)] border-slate-800 text-xs"
               />
             </div>
           </div>
@@ -668,9 +715,10 @@ export default function ApprovalsView({
           )}
 
           {/* Approvals Table */}
-          <AntCard className="bg-[#0d1322]/90 border-slate-800/80 rounded-xl overflow-hidden p-0">
+          <AntCard className="bg-[var(--panel-bg)] border-[var(--card-border)] rounded-xl overflow-hidden p-0">
             <Table<ApprovalItem>
               columns={columns}
+              scroll={{ x: 960 }}
               dataSource={filteredApprovals}
               rowKey="id"
               loading={loading}
@@ -699,7 +747,7 @@ export default function ApprovalsView({
               }}
               rowClassName="hover:bg-slate-800/30 transition-colors cursor-pointer"
               onRow={(record) => ({
-                onClick: () => setSelectedApprovalId(record.id),
+                onClick: () => { if (!actionPending.current) setSelectedApprovalId(record.id); },
               })}
             />
           </AntCard>
@@ -709,6 +757,7 @@ export default function ApprovalsView({
       {/* ========================================================================= */}
       {/* APPROVAL DETAIL DRAWER */}
       {/* ========================================================================= */}
+      {actionError && <Alert role="alert" type="error" title="Approval action failed" description={actionError} />}
       <Drawer
         title={
           <div className="flex items-center justify-between pr-6">
@@ -722,53 +771,27 @@ export default function ApprovalsView({
         placement="right"
         size={850}
         open={Boolean(selectedApprovalId)}
-        onClose={() => setSelectedApprovalId(null)}
+        onClose={() => { if (!actionPending.current) setSelectedApprovalId(null); }}
+        closable={!actionInProgress}
+        keyboard={!actionInProgress}
+        mask={{ closable: !actionInProgress }}
         className="aegis-approval-detail-drawer"
         styles={{
-          header: { backgroundColor: "#090e1a", borderBottom: "1px solid #1e293b" },
-          body: { backgroundColor: "#070c14", padding: "1.5rem" },
+          header: { backgroundColor: "var(--element-bg)", borderBottom: "1px solid var(--card-border)" },
+          body: { backgroundColor: "var(--background)", padding: "clamp(16px, 3vw, 28px)", overflowWrap: "anywhere" },
         }}
       >
-        {detailLoading ? (
-          <div className="space-y-6 py-6">
-            <Skeleton active paragraph={{ rows: 4 }} />
-            <Skeleton active paragraph={{ rows: 6 }} />
-          </div>
-        ) : detailError ? (
-          <Alert
-            type="error"
-            showIcon
-            title="Error Loading Approval"
-            description={detailError}
-            action={
-              <AntButton size="small" onClick={() => selectedApprovalId && void loadApprovalDetail(selectedApprovalId)}>
-                Retry
-              </AntButton>
-            }
-          />
-        ) : approvalDetail ? (
-          <div className="space-y-6 font-sans">
-            {/* Action in progress indicator */}
-            {actionInProgress && (
-              <Alert
-                type="info"
-                showIcon
-                icon={<LoadingOutlined />}
-                title="Processing Human Decision"
-                description={actionProgressMessage || "Executing state transition..."}
-                className="bg-blue-950/40 border-blue-800 text-blue-200"
-              />
-            )}
-
             {/* Resolution Success Banner */}
             {resolutionResult && (
               <Alert
-                type={resolutionResult.status === "REJECTED" ? "warning" : "success"}
+                role="status"
+                aria-live="polite"
+                type={describeApprovalOutcome(resolutionResult).type}
                 showIcon
-                title={`Decision Recorded: ${resolutionResult.status}`}
+                title={resolutionResult.success ? `Decision Recorded: ${resolutionResult.status}` : "Decision not confirmed"}
                 description={
                   <div className="space-y-2 text-xs">
-                    <div>{resolutionResult.message}</div>
+                    <div>{describeApprovalOutcome(resolutionResult).message}</div>
                     {resolutionResult.execution?.artifact && (
                       <div className="mt-2 p-2 bg-black/40 border border-emerald-500/30 rounded flex items-center justify-between">
                         <div className="flex items-center space-x-2">
@@ -799,8 +822,43 @@ export default function ApprovalsView({
               />
             )}
 
+        {detailLoading ? (
+          <div role="status" aria-live="polite" className="space-y-6 py-6">
+            <span>Loading approval details…</span>
+            <Skeleton active paragraph={{ rows: 4 }} />
+            <Skeleton active paragraph={{ rows: 6 }} />
+          </div>
+        ) : detailError ? (
+          <Alert
+            type="error"
+            showIcon
+            role="alert"
+            title="Error Loading Approval"
+            description={detailError}
+            action={
+              <AntButton size="small" onClick={() => selectedApprovalId && void loadApprovalDetail(selectedApprovalId, Boolean(resolutionResult))}>
+                Retry
+              </AntButton>
+            }
+          />
+        ) : approvalDetail ? (
+          <div className="space-y-6 font-sans">
+            {/* Action in progress indicator */}
+            {actionInProgress && (
+              <Alert
+                type="info"
+                showIcon
+                icon={<LoadingOutlined />}
+                title="Processing Human Decision"
+                role="status"
+                aria-live="polite"
+                description={actionProgressMessage || "Waiting for the backend outcome..."}
+                className="bg-blue-950/40 border-blue-800 text-blue-200"
+              />
+            )}
+
             {/* Core Metadata Card */}
-            <div className="bg-[#0d1322] border border-slate-800/80 rounded-xl p-5 space-y-4">
+            <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-xl p-5 space-y-4">
               <div className="border-b border-slate-800 pb-3">
                 <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
                   Task Objective
@@ -817,7 +875,7 @@ export default function ApprovalsView({
                   </Text>
                 </Descriptions.Item>
                 <Descriptions.Item label="Action Type">
-                  <Tag color="cyan" className="font-mono text-[11px]">
+                  <Tag color="cyan" className="font-mono text-xs">
                     {approvalDetail.action_type}
                   </Tag>
                 </Descriptions.Item>
@@ -827,8 +885,8 @@ export default function ApprovalsView({
                   </Text>
                 </Descriptions.Item>
                 <Descriptions.Item label="Workflow Step">
-                  <Tag className="font-mono text-[10px]">
-                    {approvalDetail.step_id || "Step 5 (HITL Gate)"}
+                  <Tag className="font-mono text-xs">
+                    {approvalDetail.step_id || "Step not reported"}
                   </Tag>
                 </Descriptions.Item>
                 <Descriptions.Item label="Requester">
@@ -852,7 +910,7 @@ export default function ApprovalsView({
                       {new Date(approvalDetail.expires_at).toLocaleString()}
                     </span>
                   ) : (
-                    <span className="text-slate-500 text-xs">Standard timeout policy</span>
+                    <span className="text-slate-500 text-xs">Expiration not reported</span>
                   )}
                 </Descriptions.Item>
               </Descriptions>
@@ -860,8 +918,8 @@ export default function ApprovalsView({
 
             {/* Decision History (if already reviewed) */}
             {approvalDetail.status !== "WAITING_FOR_HUMAN" && (
-              <div className="bg-[#090e1a] border border-slate-800 rounded-xl p-4 space-y-2">
-                <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-slate-400">
+              <div className="bg-[var(--element-bg)] border border-slate-800 rounded-xl p-4 space-y-2">
+                <div className="flex items-center space-x-2 text-xs font-semibold text-slate-400">
                   <HistoryOutlined />
                   <span>Review Audit Trail</span>
                 </div>
@@ -874,7 +932,7 @@ export default function ApprovalsView({
                   </div>
                   <div>
                     <span className="text-slate-500">Role: </span>
-                    <Tag color="gold" className="text-[10px]">
+                    <Tag color="gold" className="text-xs">
                       {approvalDetail.reviewer_role?.toUpperCase() || "REVIEWER"}
                     </Tag>
                   </div>
@@ -899,7 +957,7 @@ export default function ApprovalsView({
                   <div className="mt-3 p-3 bg-purple-950/20 border border-purple-800/40 rounded-lg text-xs text-purple-300 space-y-1">
                     <span className="font-bold block">Reviewer Constraints & Modifications:</span>
                     {approvalDetail.modified_payload.revised_text && (
-                      <p className="font-mono text-[11px] whitespace-pre-wrap bg-black/40 p-2 rounded">
+                      <p className="font-mono text-xs whitespace-pre-wrap bg-black/40 p-2 rounded">
                         {approvalDetail.modified_payload.revised_text}
                       </p>
                     )}
@@ -915,12 +973,12 @@ export default function ApprovalsView({
 
             {/* Decision Evidence: Technical Findings */}
             {approvalDetail.proposed_payload?.findings && (
-              <div className="bg-[#0d1322] border border-slate-800/80 rounded-xl p-5 space-y-3">
+              <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-xl p-5 space-y-3">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wide">
                     Extracted Technical Inspection Findings
                   </h4>
-                  <Tag color="cyan">Grounded in Knowledge Base</Tag>
+                  <Tag color="cyan">Proposed findings</Tag>
                 </div>
                 <div className="prose prose-invert max-w-none text-xs text-slate-200">
                   <SafeMarkdown content={approvalDetail.proposed_payload.findings} />
@@ -930,21 +988,21 @@ export default function ApprovalsView({
 
             {/* Decision Evidence: Calculations & Quantitative Validation */}
             {approvalDetail.proposed_payload?.calculations && (
-              <div className="bg-[#0d1322] border border-slate-800/80 rounded-xl p-5 space-y-3">
+              <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-xl p-5 space-y-3">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                   <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wide">
                     Quantitative Sandbox Calculations & Engineering Metrics
                   </h4>
-                  <Tag color="blue">Sandbox Code Verified</Tag>
+                  <Tag color="blue">Proposed calculations</Tag>
                 </div>
-                <div className="bg-[#05070c] border border-slate-800 rounded-lg p-3 font-mono text-xs text-emerald-400 whitespace-pre-wrap">
+                <div className="bg-[var(--element-bg)] border border-slate-800 rounded-lg p-3 font-mono text-xs text-emerald-400 whitespace-pre-wrap">
                   {approvalDetail.proposed_payload.calculations}
                 </div>
               </div>
             )}
 
             {/* Proposed Deliverable Specification */}
-            <div className="bg-[#0d1322] border border-slate-800/80 rounded-xl p-5 space-y-3">
+            <div className="bg-[var(--panel-bg)] border border-[var(--card-border)] rounded-xl p-5 space-y-3">
               <div className="flex items-center justify-between border-b border-slate-800 pb-2">
                 <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wide">
                   Proposed Industrial Deliverable
@@ -956,10 +1014,10 @@ export default function ApprovalsView({
 
               {approvalDetail.proposed_payload?.draft_document_text && (
                 <div className="space-y-2">
-                  <div className="text-[11px] text-slate-400 font-semibold">
+                  <div className="text-xs text-slate-400 font-semibold">
                     Draft Synthesized Content Preview:
                   </div>
-                  <div className="bg-[#05070c] border border-slate-800 rounded-lg p-3 text-xs text-slate-300 max-h-60 overflow-y-auto">
+                  <div className="bg-[var(--element-bg)] border border-slate-800 rounded-lg p-3 text-xs text-slate-300 max-h-60 overflow-y-auto">
                     <SafeMarkdown content={approvalDetail.proposed_payload.draft_document_text} />
                   </div>
                 </div>
@@ -967,13 +1025,13 @@ export default function ApprovalsView({
             </div>
 
             {/* REVIEWER ACTION BAR */}
-            <div className="bg-[#090e1a] border border-slate-800 rounded-xl p-5 sticky bottom-0 shadow-2xl space-y-3">
+            <div className="bg-[var(--element-bg)] border border-slate-800 rounded-xl p-5 sticky bottom-0  space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <div className="text-xs font-bold text-slate-200">
                     Reviewer Decision Controls
                   </div>
-                  <div className="text-[11px] text-slate-400">
+                  <div className="text-xs text-slate-400">
                     {approvalDetail.status === "WAITING_FOR_HUMAN"
                       ? "Choose an authoritative action to resolve this pending approval request."
                       : "This approval request has been resolved."}
@@ -1005,7 +1063,7 @@ export default function ApprovalsView({
                       icon={<CheckCircleOutlined />}
                       onClick={() => setApproveModalOpen(true)}
                       disabled={!isAuthorizedReviewer || actionInProgress}
-                      className="bg-emerald-600 hover:bg-emerald-500 border-none font-semibold"
+                      className="font-semibold"
                     >
                       Approve & Execute
                     </AntButton>
@@ -1041,16 +1099,20 @@ export default function ApprovalsView({
           </div>
         }
         open={approveModalOpen}
-        onCancel={() => setApproveModalOpen(false)}
+        onCancel={() => { if (!actionPending.current) setApproveModalOpen(false); }}
+        closable={!actionInProgress}
+        keyboard={!actionInProgress}
+        mask={{ closable: !actionInProgress }}
         onOk={handleApprove}
         okText="Confirm & Resume Execution"
-        okButtonProps={{ className: "bg-emerald-600 hover:bg-emerald-500 border-none", loading: actionInProgress }}
+        okButtonProps={{ loading: actionInProgress }}
         cancelButtonProps={{ disabled: actionInProgress }}
         className="aegis-decision-modal"
       >
         <div className="space-y-4 py-3 text-xs text-slate-300">
+          {actionError && <Alert role="alert" type="error" title="Approval action failed" description={actionError} />}
           <p className="leading-relaxed">
-            Approving this request authorizes AEGIS to resume the consequential workflow and compile the final industrial deliverable (<span className="font-mono text-slate-100">{approvalDetail?.target_format?.toUpperCase() || "DOCX"}</span>).
+            Approving records the review decision and asks the backend to resume any associated workflow. The decision does not establish artifact generation or factual verification.
           </p>
 
           <div className="space-y-1.5">
@@ -1062,7 +1124,7 @@ export default function ApprovalsView({
               value={approveComment}
               onChange={(e) => setApproveComment(e.target.value)}
               placeholder="e.g., Reviewed cooling tower efficiency calculations. Approved for operations note compilation."
-              className="bg-[#05070c] border-slate-800 text-slate-200 text-xs"
+              className="bg-[var(--element-bg)] border-slate-800 text-slate-200 text-xs"
             />
           </div>
         </div>
@@ -1079,7 +1141,10 @@ export default function ApprovalsView({
           </div>
         }
         open={modifyModalOpen}
-        onCancel={() => setModifyModalOpen(false)}
+        onCancel={() => { if (!actionPending.current) setModifyModalOpen(false); }}
+        closable={!actionInProgress}
+        keyboard={!actionInProgress}
+        mask={{ closable: !actionInProgress }}
         onOk={handleModify}
         okText="Submit Constraints & Replan"
         okButtonProps={{ className: "bg-purple-600 hover:bg-purple-500 border-none", loading: actionInProgress }}
@@ -1088,11 +1153,12 @@ export default function ApprovalsView({
         className="aegis-decision-modal"
       >
         <div className="space-y-4 py-3 text-xs text-slate-300">
+          {actionError && <Alert role="alert" type="error" title="Approval action failed" description={actionError} />}
           <Alert
             type="info"
             showIcon
             title="Replanning Constraint Architecture"
-            description="Your revisions and corrective notes are injected as authoritative planning constraints into the sovereign agent. The agent will replan remaining steps, synthesize revised content, and compile verified deliverables."
+            description="Your revisions and corrective notes are submitted to the backend for replanning. Execution and artifact outcomes are reported separately; submission does not establish verification."
             className="bg-purple-950/30 border-purple-800/40 text-purple-200"
           />
 
@@ -1107,7 +1173,7 @@ export default function ApprovalsView({
               value={modifyRevisedText}
               onChange={(e) => setModifyRevisedText(e.target.value)}
               placeholder="Enter corrective notes, modified parameters, or revised text sections..."
-              className="bg-[#05070c] border-slate-800 text-slate-200 font-mono text-xs"
+              className="bg-[var(--element-bg)] border-slate-800 text-slate-200 font-mono text-xs"
             />
           </div>
 
@@ -1120,7 +1186,7 @@ export default function ApprovalsView({
               value={modifyComment}
               onChange={(e) => setModifyComment(e.target.value)}
               placeholder="e.g., Updated vibration threshold limit per Q3 plant maintenance memo."
-              className="bg-[#05070c] border-slate-800 text-slate-200 text-xs"
+              className="bg-[var(--element-bg)] border-slate-800 text-slate-200 text-xs"
             />
           </div>
         </div>
@@ -1137,7 +1203,10 @@ export default function ApprovalsView({
           </div>
         }
         open={rejectModalOpen}
-        onCancel={() => setRejectModalOpen(false)}
+        onCancel={() => { if (!actionPending.current) setRejectModalOpen(false); }}
+        closable={!actionInProgress}
+        keyboard={!actionInProgress}
+        mask={{ closable: !actionInProgress }}
         onOk={handleReject}
         okText="Confirm Rejection & Halt Workflow"
         okButtonProps={{ danger: true, loading: actionInProgress }}
@@ -1145,11 +1214,12 @@ export default function ApprovalsView({
         className="aegis-decision-modal"
       >
         <div className="space-y-4 py-3 text-xs text-slate-300">
+          {actionError && <Alert role="alert" type="error" title="Approval action failed" description={actionError} />}
           <Alert
             type="warning"
             showIcon
             title="Workflow Termination"
-            description="Rejecting this request will permanently halt the consequential workflow. No deliverable documents will be compiled or published to organizational workspaces."
+            description="Rejecting submits a rejection decision. Inspect the returned decision and execution status; no artifact outcome is inferred from rejection alone."
             className="bg-rose-950/30 border-rose-800/40 text-rose-300"
           />
 
@@ -1164,7 +1234,7 @@ export default function ApprovalsView({
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
               placeholder="Please provide explicit reason for rejection..."
-              className="bg-[#05070c] border-slate-800 text-slate-200 text-xs"
+              className="bg-[var(--element-bg)] border-slate-800 text-slate-200 text-xs"
             />
           </div>
         </div>

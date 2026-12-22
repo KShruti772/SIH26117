@@ -22,6 +22,13 @@ export interface DocumentInfo {
   owner_department_id?: number;
   owner_department_name?: string;
   visibility?: "PRIVATE" | "DEPARTMENT" | "ORGANIZATION" | string;
+  logical_document_id?: string;
+  version?: number;
+  is_latest?: boolean;
+  parent_document_id?: string | null;
+  version_notes?: string;
+  is_duplicate?: boolean;
+  message?: string;
   can_download?: boolean;
   can_share?: boolean;
   can_delete?: boolean;
@@ -47,6 +54,21 @@ export interface DocumentSharePayload {
   permission: "READ" | "DOWNLOAD" | "USE_IN_RAG" | "MANAGE" | "FULL_CONTROL" | string;
 }
 
+export interface AccessRequestPayload {
+  resource_type?: "SOURCE_DOCUMENT" | "GENERATED_DOCUMENT" | "ARTIFACT" | "REPORT" | string;
+  permission?: "READ" | "DOWNLOAD" | "USE_IN_RAG" | "MANAGE" | string;
+  reason?: string;
+}
+
+export interface AccessRequestResponse {
+  status: "ACCESS_REQUESTED" | "ALREADY_AUTHORIZED" | string;
+  message: string;
+  access_request_id?: string | null;
+  resource_type?: string;
+  permission_requested?: string;
+  resource_id?: string;
+}
+
 export interface RagSearchResult {
   chunk_id: string;
   text: string;
@@ -67,6 +89,8 @@ export interface RagSearchResult {
     owner_department_id?: number;
     owner_department_name?: string;
     visibility?: string;
+    version?: number;
+    logical_document_id?: string;
   };
 }
 
@@ -84,12 +108,16 @@ export interface GroundedSource {
   relevance?: string;
   distance?: number;
   similarity?: number;
+  version?: number;
 }
 
 export interface GroundedAnswerResponse {
   answer: string;
   sources: GroundedSource[];
   grounded: boolean;
+  knowledge_basis?: "general_knowledge" | "retrieved_evidence" | "visual_inference";
+  evidence_state?: string;
+  verification?: string;
   query: string;
   session_id?: string;
   results?: RagSearchResult[];
@@ -124,6 +152,16 @@ export interface GeneratedDocument {
   conversation_id?: string;
   status: string;
   created_at: string;
+  reused?: boolean;
+  reused_count?: number;
+  source_version?: number;
+  source_logical_document_id?: string;
+  source_content_hash?: string;
+  request_fingerprint?: string;
+  approval_id?: string | null;
+  approval_status?: string | null;
+  is_stale?: boolean;
+  newer_version_available?: boolean;
 }
 
 export interface GenerateReportPayload {
@@ -329,6 +367,29 @@ export const ragApi = {
     );
     triggerBrowserBlobDownload(result.blob, result.filename);
     return { filename: result.filename, size: result.size };
+  },
+
+  /**
+   * GET /documents/:id/versions
+   * Retrieves all accessible version history for a logical document family.
+   */
+  async getDocumentVersions(documentId: string): Promise<DocumentInfo[]> {
+    const cleanId = String(documentId).trim();
+    return apiFetch<DocumentInfo[]>(`/documents/${encodeURIComponent(cleanId)}/versions`, {
+      method: "GET",
+    });
+  },
+
+  /**
+   * POST /documents/:id/request-access
+   * Submits an access request for an existing document or artifact deliverable.
+   */
+  async requestDocumentAccess(documentId: string, payload?: AccessRequestPayload): Promise<AccessRequestResponse> {
+    const cleanId = String(documentId).trim();
+    return apiFetch<AccessRequestResponse>(`/documents/${encodeURIComponent(cleanId)}/request-access`, {
+      method: "POST",
+      body: JSON.stringify(payload || { permission: "READ", reason: "Access requested" }),
+    });
   },
 
   /**

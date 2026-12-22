@@ -86,7 +86,7 @@ class TestAegisVerifier(unittest.IsolatedAsyncioTestCase):
         
         passed = verify_cb(plan, step)
         self.assertTrue(passed)
-        self.assertIn("Honest ungrounded notice", step.verification_result)
+        self.assertIn("Abstention; no factual conclusion", step.verification_result)
 
     def test_missing_evidence(self):
         """2. Verify grounding fails when no vector evidence context is provided."""
@@ -191,14 +191,14 @@ class TestAegisVerifier(unittest.IsolatedAsyncioTestCase):
         
         # Override _call_llm inside run to return a valid grounded citation answer
         with patch.object(AgentController, '_call_llm', return_value=self.output_with_valid_citation):
-            res = await controller.run("search company manual about fire safety")
+            res = await controller.run("search company manual for pressure limit of valve V-101")
             
         self.assertTrue(res["success"])
         self.assertEqual(res["plan"]["status"], "COMPLETED")
         self.assertIn("PASS (Score:", res["plan"]["steps"][1]["verification_result"])
 
-    async def test_agent_controller_verification_failure_triggers_replan(self):
-        """15, 16, 17, 18. Verify grounding failures trigger retry loops up to limit threshold."""
+    async def test_unsupported_generated_answer_is_replaced_by_abstention(self):
+        """An uncited generated claim must not survive the answer boundary."""
         registry = ModelRegistryManager("backend/models/registry/registry.json")
         mock_loader = MagicMock(spec=ModelLoaderManager)
         mock_loader.base_url = "http://localhost:11434"
@@ -221,17 +221,14 @@ class TestAegisVerifier(unittest.IsolatedAsyncioTestCase):
         )
         
         with patch.object(AgentController, '_call_llm', return_value=ungrounded_output):
-            res = await controller.run("search company manual about fire safety")
+            res = await controller.run("search company manual for pressure limit of valve V-101")
             
-        # Should fail after retry limit (max_replans = 2) is exceeded
-        self.assertFalse(res["success"])
-        self.assertEqual(res["plan"]["status"], "FAILED")
-        
-        # Plan steps layout: step_1 (RAG search), step_2 (generate, failed verification, REPLAN status),
-        # step_2_retry_1 (failed verification, REPLAN status), step_2_retry_2 (failed verification, FAILED status)
-        self.assertEqual(len(res["plan"]["steps"]), 4)
-        self.assertEqual(res["plan"]["steps"][-1]["status"], "FAILED")
-        self.assertIn("FAIL (Score:", res["plan"]["steps"][-1]["verification_result"])
+        self.assertTrue(res["success"])
+        self.assertEqual(res["plan"]["status"], "COMPLETED")
+        self.assertEqual(len(res["plan"]["steps"]), 2)
+        self.assertIn("could not find sufficient evidence", res["answer"])
+        self.assertNotIn("150 PSI", res["answer"])
+        self.assertIn("Abstention; no factual conclusion", res["plan"]["steps"][-1]["verification_result"])
 
     async def test_no_infinite_verification_loop(self):
         """18. Verify that execution terminates and does not loop infinitely under continuous verification failure."""

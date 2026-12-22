@@ -255,13 +255,42 @@ class TestHitlRestApi(unittest.TestCase):
             return "### Technical Inspection Findings\n- Equipment: Cooling Tower CT-01\n- Fan Vibration: 2.1 mm/s (Normal)"
         if "cooling tower" in p_lower and ("efficiency" in p_lower or "delta" in p_lower or "range" in p_lower):
             return "```python\nprint('Cooling Range: 9.30 C')\nprint('Efficiency: 64.14%')\n```"
-        if "approval note" in p_lower:
-            return "# Cooling Tower Inspection Approval Note\n\n## 1. Executive Summary\nApproved for continuous operation."
+        if "approval note" in p_lower or "generate_document_content" in p_lower or "draft" in p_lower or "technical report" in p_lower or "document" in p_lower:
+            return (
+                "# Cooling Tower Inspection Approval Note\n\n"
+                "## 1. Executive Summary\n"
+                "Cooling Tower CT-01 inspection data analyzed.\n\n"
+                "## 2. Evidence Availability & Grounding\n"
+                "| Parameter | Current Value | Source Limit | Status |\n"
+                "|---|---|---|---|\n"
+                "| Induced Draft Fan Vibration | 2.1 mm/s | 7.0 mm/s | WITHIN_LIMITS |\n"
+                "| Basin TDS | 1850 ppm | 2500 ppm | WITHIN_LIMITS |\n\n"
+                "## 3. Engineering Analysis & Calculations\n"
+                "Efficiency calculated at 64.14%.\n\n"
+                "## 8. Human Review Decision\n"
+                "**HUMAN APPROVAL REQUIRED**: AEGIS has prepared this draft technical assessment based strictly on authorized source evidence. "
+                "AEGIS does not have authority to independently grant operational approval. Continued operation requires review and formal sign-off by an authorized human reviewer."
+            )
         return "Model response text."
 
     def _create_sample_approval_request(self, requester=None, department_id=3, department_name="Engineering"):
         """Helper to create a sample approval request in SQLite database."""
         req_user = requester or self.user_a
+        valid_draft = (
+            "# Cooling Tower Inspection Approval Note\n\n"
+            "## 1. Executive Summary\n"
+            "Cooling Tower CT-01 inspection data analyzed.\n\n"
+            "## 2. Evidence Availability & Grounding\n"
+            "| Parameter | Current Value | Source Limit | Status |\n"
+            "|---|---|---|---|\n"
+            "| Induced Draft Fan Vibration | 2.1 mm/s | 7.0 mm/s | WITHIN_LIMITS |\n"
+            "| Basin TDS | 1850 ppm | 2500 ppm | WITHIN_LIMITS |\n\n"
+            "## 3. Engineering Analysis & Calculations\n"
+            "Efficiency calculated at 64.14%.\n\n"
+            "## 8. Human Review Decision\n"
+            "**HUMAN APPROVAL REQUIRED**: AEGIS has prepared this draft technical assessment based strictly on authorized source evidence. "
+            "AEGIS does not have authority to independently grant operational approval. Continued operation requires review and formal sign-off by an authorized human reviewer."
+        )
         return self.approval_service.create_request(
             requester=req_user,
             action_type=ApprovalActionType.DOCUMENT_APPROVAL,
@@ -269,7 +298,7 @@ class TestHitlRestApi(unittest.TestCase):
                 "summary": "Sample cooling tower inspection approval note",
                 "findings": "Vibration 2.1 mm/s normal",
                 "calculations": "Efficiency: 64.14%",
-                "draft_document_text": "# Approval Note Content",
+                "draft_document_text": valid_draft,
                 "target_format": "docx",
                 "plan_id": "plan_sample_01",
                 "step_id": "step_5",
@@ -284,7 +313,7 @@ class TestHitlRestApi(unittest.TestCase):
                         {"step_id": "step_1", "step_type": "rag_search", "status": "COMPLETED", "input": {"action": "rag_search"}, "output": self.cooling_tower_chunks},
                         {"step_id": "step_2", "step_type": "model_inference", "status": "COMPLETED", "input": {"action": "extract_findings"}, "output": "Findings"},
                         {"step_id": "step_3", "step_type": "sandbox_execution", "status": "COMPLETED", "input": {"action": "execute_code"}, "output": {"stdout": "Efficiency: 64.14%"}, "observation": {"stdout": "Efficiency: 64.14%"}},
-                        {"step_id": "step_4", "step_type": "model_inference", "status": "COMPLETED", "input": {"action": "generate_document_content"}, "output": "# Approval Note Content"},
+                        {"step_id": "step_4", "step_type": "model_inference", "status": "COMPLETED", "input": {"action": "generate_document_content"}, "output": valid_draft},
                         {"step_id": "step_5", "step_type": "human_approval", "status": "WAITING_FOR_HUMAN", "input": {"action": "hitl_approval"}},
                         {"step_id": "step_6", "step_type": "document_generation", "status": "PENDING", "input": {"action": "generate_document", "target_format": "docx"}},
                         {"step_id": "step_7", "step_type": "verification", "status": "PENDING", "input": {"action": "verify_artifact"}}

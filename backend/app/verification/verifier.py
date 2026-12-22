@@ -3,6 +3,7 @@ import re
 import logging
 import time
 from typing import List, Dict, Any, Optional, Callable
+from backend.rag.answer_grounding import is_abstention, check_answer_support
 
 logger = logging.getLogger("aegis.verifier")
 logger.setLevel(logging.INFO)
@@ -185,7 +186,7 @@ class GroundingVerifier:
                     source_match = meta.get("filename") == cit["source"] or meta.get("document_name") == cit["source"] or cit["source"] in meta.get("filename", "")
                     page_match = meta.get("page_number") == cit["page"] or not cit["page"]
                     chunk_match = not cit["chunk_id"] or meta.get("chunk_id") == cit["chunk_id"] or chunk.get("chunk_id") == cit["chunk_id"]
-                    if source_match and (page_match or len(rag_results) <= 3) and chunk_match:
+                    if source_match and page_match and chunk_match:
                         matched = True
                         break
                 if not matched:
@@ -220,12 +221,20 @@ class GroundingVerifier:
                 
         # Total composite score
         score = round(avail_score + presence_score + valid_score + overlap_score, 2)
-        passed = (score >= self.min_pass_score) and (not any("Security violation" in r for r in reasons))
+        from backend.rag.evidence_validator import EvidenceValidator
+        from backend.rag.analysis_verifier import AnalysisVerifier
+        evidence_report = EvidenceValidator.validate_chunks_for_query(rag_results, output)
+        analysis_check = AnalysisVerifier.verify_analysis(output, evidence_report, allow_auto_correction=False)
+        support_issues = check_answer_support(output, rag_results, analysis_check.deterministic_calculations if analysis_check.is_valid else None)
+        if not analysis_check.is_valid:
+            support_issues.append(analysis_check.rejection_reason)
+        reasons.extend(support_issues)
+        passed = (score >= self.min_pass_score) and not support_issues and not missing_evidence and (not any("Security violation" in r for r in reasons))
         
         duration_ms = int((time.perf_counter() - start_time) * 1000)
         
         if passed:
-            reasons.append(f"Verification passed: Output is grounded in retrieval sources (Score: {score:.2f}).")
+            reasons.append(f"Source-support checks passed (Score: {score:.2f}); semantic correctness is not proven.")
         else:
             reasons.append(f"Verification notice: Grounding score (Score: {score:.2f}, Min: {self.min_pass_score:.2f}).")
             
@@ -278,29 +287,17 @@ def make_grounding_verify_callback(verifier: GroundingVerifier) -> Callable[[Any
                         rag_results = prev_step.output
                         break
             
-            # If no RAG results were retrieved, general reasoning answers pass without citation requirement
+            # These actions are evidence-specific, never general-knowledge synthesis.
             if not rag_results:
-                step.verification_result = "PASS (No grounding context required)"
-                return True
+                abstained = is_abstention(str(step.output))
+                step.verification_result = "PASS (Abstention; no factual conclusion)" if abstained else "FAIL (Missing evidence)"
+                return abstained
                 
             output_text = str(step.output)
-            lower_out = output_text.lower()
-            not_found_phrases = [
-                "not found in the indexed",
-                "not found in the provided",
-                "do not contain information",
-                "does not contain information",
-                "information is not present in the provided documents",
-                "information is not present in the provided",
-                "no relevant organizational knowledge was found",
-                "could not find sufficient information",
-                "cannot answer your question about",
-                "cannot find any information",
-                "no information was found",
-                "not enough information"
-            ]
-            if any(phrase in lower_out for phrase in not_found_phrases):
-                step.verification_result = "PASS (Honest ungrounded notice)"
+            if is_abstention(output_text) or (
+                getattr(step, "observation", None) or {}
+            ).get("status") == "conflicting_evidence":
+                step.verification_result = "PASS (Abstention; no factual conclusion)"
                 return True
 
             res = verifier.verify(output_text, rag_results)
